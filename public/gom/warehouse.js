@@ -41,7 +41,7 @@
         <td style="white-space:nowrap"><label class="chk" style="display:inline-flex; margin:0 8px 0 0"><input type="checkbox" data-act="noems" data-id="${c.claimId}" ${flagsOf(c).noEms ? 'checked' : ''}> No EMS</label><label class="chk" style="display:inline-flex; margin:0"><input type="checkbox" data-act="nocustoms" data-id="${c.claimId}" ${flagsOf(c).noCustoms ? 'checked' : ''}> No customs</label></td></tr>`).join('')
         : '<tr><td colspan="7" class="muted">Nothing is waiting to be boxed. Items appear here once their pipeline stage is "arrived at proxy / warehouse".</td></tr>'}</tbody></table></div>
       <div class="formgrid" style="margin-top:12px">
-        <div><label for="boxEms">EMS total (£) — what you were charged</label><input id="boxEms" type="number" step="0.01" min="0"></div>
+        <div><label for="boxEms">EMS total (£) — leave blank if you don't have the quote yet</label><input id="boxEms" type="number" step="0.01" min="0"></div>
         <div><label for="boxDue">EMS &amp; customs due by</label><input id="boxDue" type="date" value="${GOM.inDays(14)}"></div>
         <div><label for="boxCustoms">Customs total (£), if you already know it</label><input id="boxCustoms" type="number" step="0.01" min="0"></div>
         <div><label for="boxWeight">Total box weight (g), optional</label><input id="boxWeight" type="number" min="0" step="1"></div>
@@ -67,14 +67,17 @@
     const [cls, label] = STATUS[b.status];
     return `<div class="card" data-box="${b.id}" style="background:var(--paper)"><div class="row"><div><strong>Box #${b.id}</strong> <span class="pill ${cls}">${label}</span>
         <div class="sub" style="margin-top:6px">${b.items.map((i) => `@${esc(i.handle)} — ${esc(i.label)}${i.emsExcluded ? ' <span class="pill" data-no-ems>no EMS</span>' : ''}${i.customsExcluded ? ' <span class="pill" data-no-customs>no customs</span>' : ''}${i.itemStatus && ITEM[i.itemStatus] ? ` <span class="pill ${ITEM[i.itemStatus][0]}">${ITEM[i.itemStatus][1]}</span>` : ''} <button type="button" class="ghost sm" data-act="box-remove" data-id="${b.id}" data-claim="${i.claimId}" data-handle="${esc(i.handle)}" data-label="${esc(i.label)}" title="It wasn't in this box — take it out">remove</button>`).join(' · ')}</div>
-        <div class="sub">EMS total: ${money(b.emsTotal)}${b.totalWeightG ? ` · Box weight: ${b.totalWeightG}g` : ''}${b.customsTotal > 0 ? ` · Customs total: ${money(b.customsTotal)}` : ' · Customs: not added yet'}</div></div>
-      <div class="btn-row" style="margin:0">${b.status === 'shipping_requested' ? `<button class="sm" data-act="enroute" data-id="${b.id}">Mark en route</button>` : ''}${b.status === 'enroute' ? `<button class="sm" data-act="arrived" data-id="${b.id}">Mark arrived</button>` : ''}${b.status !== 'arrived' ? `<button class="sm secondary" data-act="undo" data-id="${b.id}">Undo box</button>` : ''}</div></div>
+        <div class="sub">${b.emsTotal > 0 ? `EMS total: ${money(b.emsTotal)}` : '<span class="pill warn" data-ems-waiting>EMS: waiting for the quote</span>'}${b.totalWeightG ? ` · Box weight: ${b.totalWeightG}g` : ''}${b.customsTotal > 0 ? ` · Customs total: ${money(b.customsTotal)}` : ' · Customs: not added yet'}</div></div>
+      <div class="btn-row" style="margin:0">${b.status === 'shipping_requested' ? `<button class="sm" data-act="enroute" data-id="${b.id}" ${b.emsTotal > 0 ? '' : 'disabled title="Add the EMS total first"'}>Mark en route</button>` : ''}${b.status === 'enroute' ? `<button class="sm" data-act="arrived" data-id="${b.id}">Mark arrived</button>` : ''}${b.status !== 'arrived' ? `<button class="sm secondary" data-act="undo" data-id="${b.id}">Undo box</button>` : ''}</div></div>
       ${b.status === 'arrived' ? `<div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--line)"><strong style="font-size:.85rem">Mark ready to pack</strong>
         <p class="sub">Untick anything that isn't actually fine before saving — those stay at "checking parcel" instead of moving on.</p>
         ${b.items.map((i) => `<label class="chk" style="display:flex; margin-bottom:6px"><input type="checkbox" data-ready="${b.id}" data-claim="${i.claimId}" ${i.itemStatus !== 'checking' ? 'checked' : ''}> @${esc(i.handle)} — ${esc(i.label)}</label>`).join('')}
         <button class="sm" data-act="ready" data-id="${b.id}">Save ready-to-pack selections</button></div>` : ''}
       <div class="formgrid" style="margin-top:12px; align-items:end"><div><label>Tracking ID (internal only)</label><input data-track="${b.id}" value="${esc(b.trackingId || '')}" placeholder="not yet known" maxlength="80"></div>
         <div><button class="sm secondary" data-act="track" data-id="${b.id}">Save</button></div>
+        <div><label>${b.emsTotal > 0 ? 'Update EMS total (£)' : 'Add EMS total (£)'}</label><input type="number" step="0.01" min="0" data-ems="${b.id}" value="${b.emsTotal > 0 ? b.emsTotal : ''}" placeholder="e.g. 32.00"></div>
+        <div><label>EMS due by</label><input type="date" data-ems-due="${b.id}" value="${GOM.inDays(14)}"></div>
+        <div><button class="sm secondary" data-act="ems" data-id="${b.id}">${b.emsTotal > 0 ? 'Update' : 'Apply'} EMS split</button></div>
         <div><label>${b.customsTotal > 0 ? 'Update customs total (£)' : 'Add customs total (£)'}</label><input type="number" step="0.01" min="0" data-customs="${b.id}" value="${b.customsTotal > 0 ? b.customsTotal : ''}" placeholder="e.g. 14.50"></div>
         <div><label>Customs due by</label><input type="date" data-customs-due="${b.id}" value="${GOM.inDays(14)}"></div>
         <div><button class="sm secondary" data-act="customs" data-id="${b.id}">${b.customsTotal > 0 ? 'Update' : 'Apply'} customs split</button></div></div></div>`;
@@ -135,15 +138,14 @@
     }
     if (act === 'create') {
       if (!selected.size) return msg('Select at least one item first.');
-      if (!(num('boxEms') > 0)) return msg("Enter an EMS total — that's what creates the box.");
-      const hadCustoms = num('boxCustoms') > 0;                          // read before the form is cleared
-      const r = await api('POST', '/api/admin/boxes', { claimIds: [...selected], dueDate: val('boxDue') || GOM.inDays(14), emsTotal: num('boxEms'), customsTotal: num('boxCustoms'), totalWeightG: Math.round(num('boxWeight')), trackingId: val('boxTracking'), exclusions: exclusionsBody() });
+      const hadCustoms = num('boxCustoms') > 0, num_ems = num('boxEms') > 0;                          // read before the form is cleared
+      const r = await api('POST', '/api/admin/boxes', { claimIds: [...selected], dueDate: val('boxDue') || GOM.inDays(14), emsTotal: num('boxEms') || undefined, customsTotal: num('boxCustoms'), totalWeightG: Math.round(num('boxWeight')), trackingId: val('boxTracking'), exclusions: exclusionsBody() });
       if (!r.ok) return msg(errText(r));
       for (const id of selected) excl.delete(id);
       selected.clear(); preview = null;
       ['boxEms', 'boxCustoms', 'boxWeight', 'boxTracking'].forEach((i) => { $(`#${i}`, root).value = ''; });
       await render(root); GOM.refreshBadges();
-      return msg(`Box #${r.json.id} created — ${r.json.items} item${r.json.items === 1 ? '' : 's'} marked "shipping requested" and their EMS${hadCustoms ? '/customs' : ''} added.`, true);
+      return msg(`Box #${r.json.id} created — ${r.json.items} item${r.json.items === 1 ? '' : 's'} marked "shipping requested"${num_ems ? ` and their EMS${hadCustoms ? '/customs' : ''} added` : ' — waiting for the EMS quote (add it on the box when you have it)'}.`, true);
     }
     if (act === 'enroute' || act === 'arrived') { const r = await api('POST', `/api/admin/boxes/${id}/${act}`, {}); await render(root); return GOM.toast(r.ok ? (act === 'arrived' ? 'Marked arrived.' : 'Marked en route.') : errText(r), !r.ok); }
     if (act === 'undo') {
@@ -158,6 +160,14 @@
       await render(root); return GOM.toast(r.ok ? 'Saved.' : errText(r), !r.ok);
     }
     if (act === 'track') { const r = await api('PATCH', `/api/admin/boxes/${id}`, { trackingId: $(`input[data-track="${id}"]`, root).value }); await render(root); return GOM.toast(r.ok ? 'Tracking saved.' : errText(r), !r.ok); }
+    if (act === 'ems') {
+      const total = Number($(`input[data-ems="${id}"]`, root).value) || 0;
+      if (!(total > 0)) return GOM.alert('Enter an EMS total first.');
+      const ok = await GOM.confirm(`Set the EMS total for box #${id} to ${money(total)}?\n\nIt's shared across the items by weight (items marked "no EMS" are left out). Each person's EMS charge is added or recalculated; anyone who has already paid more than a new share gets the difference back as credit.`, { ok: 'Apply EMS' });
+      if (!ok) return;
+      const r = await api('POST', `/api/admin/boxes/${id}/ems`, { emsTotal: total, dueDate: $(`[data-ems-due="${id}"]`, root)?.value || GOM.inDays(14) }); await render(root);
+      return GOM.toast(r.ok ? 'EMS applied.' : errText(r), !r.ok);
+    }
     if (act === 'customs') {
       const total = Number($(`input[data-customs="${id}"]`, root).value) || 0;
       if (!(total > 0)) return GOM.alert('Enter a customs total first.');

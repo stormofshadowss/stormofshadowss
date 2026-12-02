@@ -49,3 +49,14 @@ test('THE GOM\'S READ-ONLY "VIEW AS" shows the same card', async () => {
   const p = await person(), go = await order('View as order'); await enroute(await claim(p, await item(go, 'Viewed thing'))); const acc = (await app.q('SELECT id FROM accounts WHERE email = ?', [`${p.handle}@x.com`]))[0].id;
   const pg = await openPage(app, `/my.html?viewAs=${acc}`, { cookies: [admin] }); await sleep(400); await pg.settle(); assert.ok(card(pg), 'the card'); assert.match(pg.text(card(pg)), /Your items on their way to the GOM.*View as order.*Viewed thing/); assert.deepEqual([pg.errors], [[]]); pg.close();
 });
+
+test('BOXED, WAITING FOR EMS: the card has a "Boxed up — waiting for the EMS quote" section (names only, grouped by group order), and it disappears from the card when the box has its EMS and goes en route (moving to "on their way")', async () => {
+  const p = await person(), go = await order('Boxed order'), thing = await item(go, 'Boxed thing'); const id = await claim(p, thing);
+  assert.equal((await api('POST', '/api/admin/claims/pipeline', { claimIds: [id], pipeline: 'arrived at proxy / warehouse' })).status, 200);
+  const bx = await api('POST', '/api/admin/boxes', { claimIds: [id] }); assert.equal(bx.status, 201);
+  let pg = await page(p.cookie); assert.ok(card(pg), 'the card appears for boxed items'); assert.equal(pg.text(pg.q('[data-boxed]', card(pg))), 'Boxed up — waiting for the EMS quote');
+  assert.equal(pg.q('[data-to-gom]', card(pg)), null, 'not "on their way" yet'); const rows = pg.qa('[data-boxed-group]', card(pg)).map((r) => pg.text(r)); assert.equal(rows.length, 1); assert.match(rows[0], /^Boxed order .*Boxed thing/);
+  assert.match(pg.text(pg.q('[data-boxed-note]', card(pg))), /packed in a box/); assert.deepEqual([pg.errors], [[]]); pg.close();
+  assert.equal((await api('POST', `/api/admin/boxes/${bx.json.id}/ems`, { emsTotal: 6 })).status, 200); assert.equal((await api('POST', `/api/admin/boxes/${bx.json.id}/enroute`, {})).status, 200);
+  pg = await page(p.cookie); assert.equal(pg.q('[data-boxed]', card(pg)), null, 'no longer waiting'); assert.ok(pg.q('[data-to-gom]', card(pg)), 'now on its way'); pg.close();
+});

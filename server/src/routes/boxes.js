@@ -46,11 +46,12 @@ export function boxRoutes(app, { pool }) {
     return rows.map((r) => ({ ...r, noEms: !!r.noEms, noCustoms: !!r.noCustoms }));
   }
   const dueDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();                           // when the EMS / customs fees are due (the GOM picks it)
-  const splitBody = z.object({ claimIds: ids, emsTotal: money, customsTotal: money.optional(), totalWeightG: z.number().int().min(0).max(1_000_000).optional(), dueDate,
+  const splitBody = z.object({ claimIds: ids, emsTotal: money.optional(),   // optional: a box can be made before the EMS quote is known (add it later with POST /boxes/:id/ems)
+     customsTotal: money.optional(), totalWeightG: z.number().int().min(0).max(1_000_000).optional(), dueDate,
     exclusions: z.array(z.object({ claimId: z.number().int().positive(), noEms: z.boolean().optional(), noCustoms: z.boolean().optional() })).max(1000).optional() });   // per-box: change an item's standing "no EMS" / "no customs" for THIS box
   // the item's standing ticks, changed where the GOM changed them for this box
   const withExclusions = (items, b) => items.map((it) => { const o = b.exclusions?.find((e) => e.claimId === it.id); return { ...it, noEms: o?.noEms ?? it.noEms, noCustoms: o?.noCustoms ?? it.noCustoms }; });
-  const splitFor = (items, b) => boxSplit(items, { emsTotal: b.emsTotal, customsTotal: b.customsTotal || 0, boxTotal: b.totalWeightG || 0 });
+  const splitFor = (items, b) => boxSplit(items, { emsTotal: b.emsTotal || 0, customsTotal: b.customsTotal || 0, boxTotal: b.totalWeightG || 0 });
 
   // What the split WOULD be, before anything is saved.
   app.post('/api/admin/boxes/preview', admin, wrap(async (req, res) => {
@@ -60,15 +61,14 @@ export function boxRoutes(app, { pool }) {
     res.json({ note: s.note, rows: items.map((it, i) => ({ claimId: it.id, label: it.label, weightUsedG: Math.round(s.weights[it.id]), estimated: !it.weight, noEms: it.noEms, noCustoms: it.noCustoms, emsShare: s.emsShares[i], customsShare: s.customsShares[i] })) });
   }));
 
-  // Create a box: the EMS (and customs, if known) are added to each item's costs, and they all move to "shipping requested".
+  // Create a box: the EMS (and customs, if known) are added to each item's costs, and they all move to "shipping requested". The EMS can be left out and added later — the box then shows as "waiting for EMS" (EMS total 0) and the joiners see their items are boxed.
   app.post('/api/admin/boxes', admin, wrap(async (req, res) => {
     const b = splitBody.extend({ trackingId: z.string().trim().max(80).optional() }).parse(req.body);
-    if (!(b.emsTotal > 0)) throw bad("Enter an EMS total — that's what creates the box.", 'ems_required');
     const out = await withTx(pool, async (conn) => {
       const items = withExclusions(await loadItems(conn, b.claimIds, true), b);
       const s = splitFor(items, b);
       const [box] = await conn.query('INSERT INTO boxes (tracking_id, ems_total, customs_total, total_weight_g, status) VALUES (?,?,?,?,?)',
-        [b.trackingId || null, b.emsTotal, b.customsTotal || 0, b.totalWeightG || null, 'shipping_requested']);
+        [b.trackingId || null, b.emsTotal || 0, b.customsTotal || 0, b.totalWeightG || null, 'shipping_requested']);
       for (const [i, it] of items.entries()) {
         await conn.query('INSERT INTO box_items (box_id, claim_id, weight_used_g, ems_share, customs_share, ems_excluded, customs_excluded) VALUES (?,?,?,?,?,?,?)', [box.insertId, it.id, Math.round(s.weights[it.id]), s.emsShares[i], s.customsShares[i], it.noEms ? 1 : 0, it.noCustoms ? 1 : 0]);        // what was used is remembered, so customs added later is split the same way
         await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'ems'", [s.emsShares[i], it.id]);
@@ -78,7 +78,7 @@ export function boxRoutes(app, { pool }) {
         await conn.query("UPDATE claims SET pipeline = 'shipping requested', box_id = ? WHERE id = ?", [box.insertId, it.id]);
       }
       for (const jid of [...new Set(items.map((i) => i.joinerId))].sort((x, y) => x - y)) await sweepCredit(conn, jid);   // credit meets the new costs
-      await audit(conn, req.account.id, 'box.create', 'box', box.insertId, { items: items.length, ems: b.emsTotal });
+      await audit(conn, req.account.id, 'box.create', 'box', box.insertId, { items: items.length, ems: b.emsTotal || 0 });
       return { id: box.insertId, items: items.length, note: s.note };
     });
     res.status(201).json({ ok: true, ...out });
@@ -118,6 +118,10 @@ export function boxRoutes(app, { pool }) {
       const [[bx]] = await conn.query('SELECT status FROM boxes WHERE id = ? FOR UPDATE', [id]);
       if (!bx) throw notFound('No such box');
       if (bx.status !== from) throw conflict(`That box is ${bx.status.replace('_', ' ')}, so it can't be marked ${name === 'enroute' ? 'en route' : name}`, 'bad_state');
+      if (to === 'enroute') {                                    // a box can't leave without its EMS — nobody would be charged for it
+        const [[e]] = await conn.query('SELECT ems_total FROM boxes WHERE id = ?', [id]);
+        if (!(Number(e.ems_total) > 0)) throw conflict("This box has no EMS total yet — add it first so everyone is charged their share, then mark it en route.", 'ems_missing');
+      }
       await conn.query('UPDATE boxes SET status = ? WHERE id = ?', [to, id]);
       await conn.query('UPDATE claims SET pipeline = ? WHERE id IN (SELECT claim_id FROM box_items WHERE box_id = ?)', [itemPipeline, id]);
       if (to === 'arrived') await conn.query("UPDATE box_items SET item_status = 'pending' WHERE box_id = ?", [id]);
@@ -151,6 +155,36 @@ export function boxRoutes(app, { pool }) {
         await conn.query(`UPDATE claims SET pipeline = 'checking parcel' WHERE id IN (?) AND ${live}`, [b.checking]);
       }
       await audit(conn, req.account.id, 'box.ready', 'box', id, { ready: b.ready.length, checking: b.checking.length });
+    });
+    res.json({ ok: true });
+  }));
+
+  // The EMS quote often arrives a day or more AFTER the box was made. Adding it splits it by the weights remembered from when the box was made, as a CHANGE from whatever was added
+  // before — so the first time adds it, and correcting it later is safe (anyone who has paid more than their new share gets the difference as credit).
+  app.post('/api/admin/boxes/:id/ems', admin, wrap(async (req, res) => {
+    const { emsTotal, dueDate: emsDue } = z.object({ emsTotal: money, dueDate }).parse(req.body);
+    if (!(emsTotal > 0)) throw bad('Enter an EMS total first.', 'ems_required');
+    const id = Number(req.params.id);
+    await withTx(pool, async (conn) => {
+      const [[bx]] = await conn.query('SELECT id FROM boxes WHERE id = ?', [id]);
+      if (!bx) throw notFound('No such box');
+      const [who] = await conn.query('SELECT DISTINCT c.joiner_id FROM box_items bi JOIN claims c ON c.id = bi.claim_id WHERE bi.box_id = ? ORDER BY c.joiner_id', [id]);
+      for (const { joiner_id } of who) await lockJoiner(conn, joiner_id);
+      await conn.query('SELECT id FROM boxes WHERE id = ? FOR UPDATE', [id]);
+      const [items] = await conn.query('SELECT bi.claim_id AS id, bi.ems_share AS old, bi.ems_excluded AS noEms, bi.weight_used_g AS w, c.joiner_id AS joinerId FROM box_items bi JOIN claims c ON c.id = bi.claim_id WHERE bi.box_id = ? ORDER BY bi.claim_id', [id]);
+      const weights = items.map((i) => (i.noEms ? 0 : Number(i.w) || 0));
+      if (weights.every((w) => !(w > 0))) throw conflict('Every item in this box is set to carry no EMS — nothing to share it across.', 'no_ems_carrier');
+      const shares = splitAmount(emsTotal, weights);
+      for (const [i, it] of items.entries()) {
+        const delta = round2(shares[i] - Number(it.old));
+        if (delta > 0) await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'ems'", [delta, it.id]);
+        if (shares[i] > 0 && (delta > 0 || emsDue)) await stampFeeDue(conn, it.id, 'ems', emsDue);
+        if (delta < 0) await reduceCost(conn, it.joinerId, it.id, 'ems', -delta, 'EMS reduced', 'EMS correction');
+        await conn.query('UPDATE box_items SET ems_share = ? WHERE box_id = ? AND claim_id = ?', [shares[i], id, it.id]);
+      }
+      await conn.query('UPDATE boxes SET ems_total = ? WHERE id = ?', [emsTotal, id]);
+      for (const jid of [...new Set(items.map((i) => i.joinerId))].sort((x, y) => x - y)) await sweepCredit(conn, jid);
+      await audit(conn, req.account.id, 'box.ems', 'box', id, { emsTotal });
     });
     res.json({ ok: true });
   }));

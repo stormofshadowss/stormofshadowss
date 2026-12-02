@@ -36,8 +36,29 @@ test('THE REAL BOX FLOW: items are in transit from the moment the box is marked 
 });
 
 test('SCOPE AND ACCESS: signed out is refused; nothing on its way is an empty list; a person with two handles sees both (and can ask for one); the GOM sees the same in read-only view-as', async () => {
-  assert.equal((await app.api('GET', '/api/my/in-transit')).status, 401); const p = await person(); assert.deepEqual(await transit(p), { toGom: [] });
+  assert.equal((await app.api('GET', '/api/my/in-transit')).status, 401); const p = await person(); assert.deepEqual(await transit(p), { toGom: [], boxed: [] });
   const h2 = u('second'); assert.equal((await api('POST', '/api/me/handles', { handle: h2 }, p.cookie)).status, 200); const go = await order('Two handles order'), x = await item(go, 'First handle thing'), y = await item(go, 'Second handle thing'); const c1 = await claim(p, x), c2 = (await claimAndSecure(app, admin, h2, y.id))[0]; await stage(c1, EN); await stage(c2, EN);
   const ambiguous = await api('GET', '/api/my/in-transit', undefined, p.cookie); assert.notEqual(ambiguous.status, 200, 'two handles and none named: the server doesn\'t guess'); const both = await transit(p, '?handle=all'); assert.deepEqual(both.toGom[0].items.map((i) => i.handle).sort(), [p.handle, h2].sort(), 'handle=all: both handles together'); assert.deepEqual((await transit(p, `?handle=${p.handle}`)).toGom[0].items.map((i) => i.handle), [p.handle], 'one handle when asked');
   const acc = (await app.q('SELECT id FROM accounts WHERE email = ?', [p.email]))[0].id; const viewed = await api('GET', `/api/admin/view-as/${acc}/my/in-transit?handle=all`); assert.deepEqual([viewed.status, viewed.json.toGom[0].items.length], [200, 2], 'view-as shows what they see');
+});
+
+// A BOX MADE BEFORE THE EMS QUOTE IS KNOWN: its items show to the joiner as "boxed — waiting for the EMS quote" (names only), then move to "on their way" once the EMS is in and the box is marked en route.
+const arrivedStage = async (id) => assert.equal((await api('POST', '/api/admin/claims/pipeline', { claimIds: [id], pipeline: 'arrived at proxy / warehouse' })).status, 200);
+test('BOXED, WAITING FOR EMS: shown to the joiner until the EMS is added; then it is the box going en route that moves it to "on their way"', async () => {
+  const go = await order('Waiting order'), it = await item(go, 'Waiting thing'); const p = await person(), other = await person(); const id = await claim(p, it), oid = await claim(other, it);
+  await arrivedStage(id); await arrivedStage(oid);
+  const mk = await api('POST', '/api/admin/boxes', { claimIds: [id, oid] }); assert.equal(mk.status, 201); const box = mk.json.id;
+  let r = await transit(p); assert.deepEqual([r.toGom, r.boxed.length, r.boxed[0].orderTitle, r.boxed[0].items.map((i) => [i.label.includes('Waiting thing'), i.count])], [[], 1, 'Waiting order', [[true, 1]]]);
+  assert.equal(JSON.stringify(r).includes('tracking'), false, 'nothing about the box itself is shown'); assert.equal((await transit(other)).boxed[0].items.length, 1, 'each person sees only their own');
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/ems`, { emsTotal: 10 })).status, 200);
+  r = await transit(p); assert.deepEqual([r.boxed, r.toGom], [[], []], 'EMS added but not yet en route: not in either list');
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/enroute`, {})).status, 200); r = await transit(p); assert.deepEqual([r.boxed.length, r.toGom.length], [0, 1]);
+});
+test('WAITING-FOR-EMS ITEMS honour scope: a person with two handles sees both, and signed-out is refused', async () => {
+  const p = await person(); const h2 = u('second'); assert.equal((await api('POST', '/api/me/handles', { handle: h2 }, p.cookie)).status, 200);
+  const go = await order('Two handle waiting'), x = await item(go, 'Handle one thing'), y = await item(go, 'Handle two thing'); const a = await claim(p, x), b = (await claimAndSecure(app, admin, h2, y.id))[0];
+  await arrivedStage(a); await arrivedStage(b); assert.equal((await api('POST', '/api/admin/boxes', { claimIds: [a, b] })).status, 201);
+  const all = await transit(p, '?handle=all'); assert.deepEqual(all.boxed[0].items.map((i) => i.handle).sort(), [p.handle, h2].sort());
+  const one = await transit(p, `?handle=${h2}`); assert.deepEqual(one.boxed[0].items.map((i) => i.handle), [h2]);
+  const acc = (await app.q('SELECT id FROM accounts WHERE email = ?', [p.email]))[0].id; const viewed = await api('GET', `/api/admin/view-as/${acc}/my/in-transit?handle=all`); assert.deepEqual([viewed.status, viewed.json.boxed[0].items.length], [200, 2], 'view-as shows what they see');
 });

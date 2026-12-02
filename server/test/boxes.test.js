@@ -154,11 +154,10 @@ test('credit the joiner already holds meets the new postage automatically', asyn
   assert.deepEqual([s.owed.total, s.credit], [0, 2], '£4 EMS paid from the £6 credit; £2 left');
 });
 
-test('creating a box needs an EMS total and real, eligible items — and a bad one means NOTHING changes', async () => {
+test('creating a box needs real, eligible items — and a bad one means NOTHING changes', async () => {
   const good = await arrived(fresh()), notYet = (await claimAndSecure(app, admin, fresh(), ITEM.album))[0], boxed = await arrived(fresh());
   await mkBox([boxed]);
-  assert.equal((await mkBox([good], { emsTotal: 0 })).json.code, 'ems_required');
-  assert.equal((await api('POST', '/api/admin/boxes', { claimIds: [good] })).status, 400, 'EMS total is required');
+  assert.equal((await api('POST', '/api/admin/boxes', { claimIds: [good], emsTotal: -1 })).status, 400, 'a negative EMS total is refused');
   assert.equal((await api('POST', '/api/admin/boxes', { claimIds: [], emsTotal: 5 })).status, 400);
   assert.equal((await mkBox([good, 999999])).status, 404);
   const mixed = await mkBox([good, notYet]);
@@ -292,4 +291,28 @@ test('INVARIANTS: every box\'s shares add up to its totals, every boxed item poi
   assert.equal((await app.q('SELECT COUNT(*) AS n FROM box_items bi JOIN claims c ON c.id = bi.claim_id WHERE c.box_id IS NULL OR c.box_id <> bi.box_id'))[0].n, 0);
   assert.equal((await app.q('SELECT COUNT(*) AS n FROM claim_costs WHERE paid > cost OR cost < 0'))[0].n, 0);
   assert.equal((await app.q('SELECT COUNT(*) AS n FROM claim_costs cc JOIN box_items bi ON bi.claim_id = cc.claim_id WHERE cc.category = \'ems\' AND cc.cost < bi.ems_share'))[0].n, 0, 'an item\'s EMS cost is never below the share its box added');
+});
+
+// EMS CAN COME LATER: a box is made first, the EMS quote is added a day or so after.
+test('A BOX WITH NO EMS YET: nothing is charged, it cannot go en route; adding the EMS later splits it by weight, charges each person and sets the due date; correcting it later works both ways', async () => {
+  const a = fresh(), b = fresh(); const ia = await arrived(a, ITEM.album), ib = await arrived(b, ITEM.hoodie);
+  const mk = await mkBox([ia, ib], { emsTotal: undefined }); assert.equal(mk.status, 201); const id = mk.json.id;
+  const emsOf = async (c) => Number((await app.q("SELECT cost FROM claim_costs WHERE claim_id = ? AND category = 'ems'", [c]))[0]?.cost || 0);
+  assert.deepEqual([await emsOf(ia), await emsOf(ib)], [0, 0], 'no EMS charged yet');
+  assert.equal((await api('POST', `/api/admin/boxes/${id}/enroute`, {})).status, 409); assert.equal((await api('POST', `/api/admin/boxes/${id}/enroute`, {})).json.code, 'ems_missing');
+  assert.equal((await api('POST', `/api/admin/boxes/${id}/ems`, { emsTotal: 0 })).status, 400);
+  assert.equal((await api('POST', `/api/admin/boxes/${id}/ems`, { emsTotal: 12, dueDate: '2030-01-15' })).status, 200);
+  assert.equal(Math.round((await emsOf(ia) + await emsOf(ib)) * 100), 1200, 'the shares add up to exactly the total');
+  const box = (await api('GET', '/api/admin/boxes')).json.boxes.find((x) => x.id === id); assert.equal(box.emsTotal, 12); assert.equal(Math.round(box.items.reduce((t, i) => t + i.emsShare, 0) * 100), 1200);
+  assert.equal((await api('POST', `/api/admin/boxes/${id}/ems`, { emsTotal: 8 })).status, 200); assert.equal(Math.round((await emsOf(ia) + await emsOf(ib)) * 100), 800, 'a correction down comes off again');
+  assert.equal((await api('POST', `/api/admin/boxes/${id}/ems`, { emsTotal: 20 })).status, 200); assert.equal(Math.round((await emsOf(ia) + await emsOf(ib)) * 100), 2000, 'and up');
+  assert.equal((await api('POST', `/api/admin/boxes/${id}/enroute`, {})).status, 200, 'with the EMS in, it can go');
+  assert.equal((await api('POST', '/api/admin/boxes/999999/ems', { emsTotal: 5 })).status, 404);
+});
+test('UNDOING A BOX THAT WAS MADE WITHOUT EMS, THEN ADDING EMS LATER, both leave the money right', async () => {
+  const c = fresh(); const ic = await arrived(c, ITEM.album); const id = (await mkBox([ic], { emsTotal: undefined })).json.id;
+  assert.equal((await api('DELETE', `/api/admin/boxes/${id}`)).status, 200);
+  const id2 = (await mkBox([ic], { emsTotal: undefined })).json.id; assert.equal((await api('POST', `/api/admin/boxes/${id2}/ems`, { emsTotal: 5 })).status, 200);
+  assert.equal(Number((await app.q("SELECT cost FROM claim_costs WHERE claim_id = ? AND category = 'ems'", [ic]))[0].cost), 5);
+  assert.equal((await api('DELETE', `/api/admin/boxes/${id2}`)).status, 200); assert.equal(Number((await app.q("SELECT cost FROM claim_costs WHERE claim_id = ? AND category = 'ems'", [ic]))[0].cost), 0, 'undo takes the EMS off again');
 });

@@ -82,8 +82,6 @@ test('creating a box: mistakes are explained; success moves the items, adds thei
   await p.click(p.byText('button', 'Create box'));
   assert.match(text(p, '#boxMsg'), /Select at least one item first/);
   await tick(p, ia); await tick(p, ib);
-  await p.click(p.byText('button', 'Create box'));
-  assert.match(text(p, '#boxMsg'), /Enter an EMS total — that's what creates the box/);
   await p.type(p.q('#boxEms'), '8'); await p.type(p.q('#boxCustoms'), '7'); await p.type(p.q('#boxTracking'), 'EE111GB');
   await p.click(p.byText('button', 'Create box'));
   assert.match(text(p, '#boxMsg'), /Box #\d+ created — 2 items marked "shipping requested" and their EMS\/customs added/);
@@ -194,5 +192,24 @@ test('names with HTML in them are shown as text', async () => {
   await tick(p, id); await p.type(p.q('#boxEms'), '2'); await p.settle();
   assert.equal(p.q('#boxPreview img'), null);
   assert.equal(p.window.pwned, undefined);
+  p.close();
+});
+
+test('A BOX WITHOUT EMS: the form lets you create it with the EMS left blank; the card says it is waiting for the quote, "Mark en route" is off until the EMS is added from the card, then the split lands', async () => {
+  const [a, b] = [fresh('ne'), fresh('ne')];
+  const ia = await arrived(a, ITEM.album), ib = await arrived(b, ITEM.hoodie);
+  const p = await open();
+  await tick(p, ia); await tick(p, ib);
+  await p.click(p.byText('button', 'Create box'));
+  assert.match(text(p, '#boxMsg'), /Box #\d+ created — 2 items marked "shipping requested" — waiting for the EMS quote/);
+  const [ca, cb] = [await claim1(a), await claim1(b)];
+  assert.deepEqual([ca.pipeline, cb.pipeline], ['shipping requested', 'shipping requested']); assert.equal((ca.costs.ems?.cost || 0) + (cb.costs.ems?.cost || 0), 0, 'no EMS charged yet');
+  const bx = p.q('[data-box]'); assert.ok(bx, 'the box is listed'); assert.match(text(p, '[data-box]'), /EMS: waiting for the quote/);
+  assert.equal(p.q('[data-box] button[data-act="enroute"]').disabled, true, 'cannot go en route without EMS');
+  const id = bx.dataset.box; await p.type(p.q(`input[data-ems="${id}"]`), '9.50'); await p.click(p.q(`button[data-act="ems"][data-id="${id}"]`));
+  assert.match(text(p, '.ui-modal'), /Set the EMS total for box #\d+ to £9\.50/); await press(p, 'Apply EMS'); await sleep(200); await p.settle();
+  const [da, db] = [await claim1(a), await claim1(b)]; assert.equal(Math.round((da.costs.ems.cost + db.costs.ems.cost) * 100) / 100, 9.5, 'the split is charged');
+  assert.match(text(p, '[data-box]'), /EMS total: £9\.50/); assert.equal(p.q('[data-box] button[data-act="enroute"]').disabled, false, 'now it can go');
+  assert.equal(p.q(`input[data-ems="${id}"]`).value, '9.5'); assert.deepEqual([p.errors, p.native], [[], 0]);
   p.close();
 });

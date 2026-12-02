@@ -864,3 +864,11 @@ Nothing to run by hand. On a joiner's **dashboard (My orders)** there is now one
 - It **replaces the old “Parcels on their way” card on the dashboard only** — the **Ongoing orders** page keeps its own card as before.
 - **Several handles:** a person with more than one handle sees all their items together, each tagged with its handle. (While adding this I found that last update's **cancelled-orders card** only showed the *first* handle's notices for people with several handles, and “Got it” couldn't dismiss another handle's — both are fixed.)
 - **In “View as”** (People → look up) you see the same card — and **every button is dimmed and can't be clicked on purpose**, because that view is read-only. A dim “It's arrived” button there is not a fault.
+
+### Making a box before you have the EMS quote
+Nothing to run by hand. On **Warehouse → Boxes**, the **EMS total** box on the *New box* form can now be **left blank**:
+- Tick the items, leave EMS empty, press **Create box**. The items move to **shipping requested** straight away and are in a box, but **nobody is charged EMS yet**. The box card shows an amber **“EMS: waiting for the quote”** tag.
+- When the quote arrives, open the box and use **Add EMS total (£)** (with an **EMS due by** date, suggested 14 days) → **Apply EMS split**. It is shared across the items **by the weights remembered when the box was made** (items marked *No EMS* are left out), each person's EMS charge is added with that due date, and credit is applied as usual.
+- You can **correct it later** the same way (*Update EMS total*) — it works as a change from what was added before, so anyone who has already paid more than their new share gets the difference back as credit (just like customs).
+- **Mark en route is greyed out until the EMS is in** (the server refuses it too), so a box can't leave without everyone being charged. *Undo box* works as before.
+- **Joiners:** the **In transit** card on their dashboard gets a third section, **“Boxed up — waiting for the EMS quote”** — item names grouped by group order, no box details. Once the EMS is added and you mark the box en route, those items move to **“Your items on their way to the GOM”** (between those two steps they appear in neither list, as before).
