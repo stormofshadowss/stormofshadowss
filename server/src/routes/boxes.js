@@ -217,6 +217,45 @@ export function boxRoutes(app, { pool }) {
     res.json({ ok: true });
   }));
 
+  // SEE AND ADJUST THE SPLIT OF A BOX THAT IS ALREADY MADE. Each item can be given a different weight (EMS follows weight) and ticked "no EMS" / "no customs" (customs follows item value, so a tick is
+  // how you adjust it). The box's EMS and customs totals are then shared out again and applied as a CHANGE from what each item already carries — anyone who has paid more than their new share gets the
+  // difference back as credit, as with the totals. The weight is also saved on the item itself, so a later "remove from box" re-split keeps it. `preview: true` returns the new split and changes nothing.
+  const resplitBody = z.object({ preview: z.boolean().optional(), items: z.array(z.object({ claimId: z.number().int().positive(), weightG: z.number().int().min(1).max(1000000).optional(), noEms: z.boolean().optional(), noCustoms: z.boolean().optional() })).max(MAX_BOX_ITEMS) });
+  app.post('/api/admin/boxes/:id/resplit', admin, wrap(async (req, res) => {
+    const b = resplitBody.parse(req.body), id = Number(req.params.id);
+    const run = async (conn) => {
+      const [[bx]] = await conn.query('SELECT ems_total AS emsTotal, customs_total AS customsTotal FROM boxes WHERE id = ?', [id]);
+      if (!bx) throw notFound('No such box');
+      const [who] = await conn.query('SELECT DISTINCT c.joiner_id FROM box_items bi JOIN claims c ON c.id = bi.claim_id WHERE bi.box_id = ? ORDER BY c.joiner_id', [id]);
+      for (const { joiner_id } of who) await lockJoiner(conn, joiner_id);
+      await conn.query('SELECT id FROM boxes WHERE id = ? FOR UPDATE', [id]);
+      const [items] = await conn.query(`SELECT bi.claim_id AS id, bi.weight_used_g AS w, bi.ems_share AS oldEms, bi.customs_share AS oldCustoms, bi.ems_excluded AS noEms, bi.customs_excluded AS noCustoms, c.joiner_id AS joinerId, c.label, ${PRICE} AS price FROM box_items bi JOIN claims c ON c.id = bi.claim_id WHERE bi.box_id = ? ORDER BY bi.claim_id`, [id]);
+      const byId = new Map(items.map((i) => [i.id, i]));
+      for (const ch of b.items) if (!byId.has(ch.claimId)) throw bad('One of those items is not in this box.', 'not_in_box');
+      for (const it of items) {
+        const ch = b.items.find((x) => x.claimId === it.id) || {};
+        it.w = ch.weightG ?? Number(it.w) ?? 0; it.noEms = ch.noEms ?? !!it.noEms; it.noCustoms = ch.noCustoms ?? !!it.noCustoms; it.weightChanged = ch.weightG != null;
+      }
+      const emsW = items.map((i) => (i.noEms ? 0 : Number(i.w) || 0));
+      if (bx.emsTotal > 0 && emsW.every((w) => !(w > 0))) throw conflict('Every item in this box is set to carry no EMS — untick at least one, or the EMS has nowhere to go.', 'no_ems_carrier');
+      const emsShares = splitAmount(Number(bx.emsTotal) || 0, emsW), customsShares = splitCustoms(items, Number(bx.customsTotal) || 0);
+      for (const [i, it] of items.entries()) {
+        for (const [cat, shares, old, label] of [['ems', emsShares, it.oldEms, 'EMS'], ['customs', customsShares, it.oldCustoms, 'Customs']]) {
+          const delta = round2(shares[i] - Number(old));
+          if (delta > 0) { await conn.query('UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = ?', [delta, it.id, cat]); await stampFeeDue(conn, it.id, cat, null); }
+          if (delta < 0) await reduceCost(conn, it.joinerId, it.id, cat, -delta, `${label} re-shared`, `${label} correction`);
+        }
+        await conn.query('UPDATE box_items SET weight_used_g = ?, ems_share = ?, customs_share = ?, ems_excluded = ?, customs_excluded = ? WHERE box_id = ? AND claim_id = ?', [Math.round(it.w), emsShares[i], customsShares[i], it.noEms ? 1 : 0, it.noCustoms ? 1 : 0, id, it.id]);
+        if (it.weightChanged) await conn.query('UPDATE claims SET weight_g = ? WHERE id = ?', [Math.round(it.w), it.id]);
+      }
+      for (const jid of [...new Set(items.map((i) => i.joinerId))].sort((x, y) => x - y)) await sweepCredit(conn, jid);
+      await audit(conn, req.account.id, 'box.resplit', 'box', id, { items: b.items.length });
+      return { rows: items.map((it, i) => ({ claimId: it.id, label: it.label, weightUsedG: Math.round(it.w), noEms: !!it.noEms, noCustoms: !!it.noCustoms, emsShare: emsShares[i], customsShare: customsShares[i], oldEmsShare: Number(it.oldEms), oldCustomsShare: Number(it.oldCustoms) })) };
+    };
+    if (b.preview) return res.json({ preview: true, ...(await withRollback(pool, run)) });
+    res.json({ ok: true, ...(await withTx(pool, run)) });
+  }));
+
   // Undo a box (until it has arrived): the EMS and customs it added come off again — anything already paid towards them returns as credit —
   // and its items go back to "arrived at proxy / warehouse".
   app.delete('/api/admin/boxes/:id', admin, wrap(async (req, res) => {

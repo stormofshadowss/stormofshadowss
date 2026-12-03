@@ -60,14 +60,29 @@
   }
 
   // A box that is EN ROUTE folds to one line — its number and the group orders its items are from (e.g. "Box #21 — This & That Merch, Ateez Golden Hour Part 6") — and opens for everything inside.
-  const boxOpen = new Set();
+  const boxOpen = new Set(), splitOpen = new Set();
   const foldBox = (b, cls = 'info', label = 'En route to GOM') => { const names = [...new Set(b.items.map((i) => i.orderTitle).filter(Boolean))], open = boxOpen.has(b.id) || !!search;
     return `<details class="box-fold" data-box-fold="${b.id}" ${open ? 'open' : ''}><summary><strong>Box #${b.id}</strong> <span class="pill ${cls}">${label}</span> <span class="sub" data-box-orders>— ${names.length ? names.map(esc).join(', ') : 'no items'} · ${b.items.length} item${b.items.length === 1 ? '' : 's'}</span></summary>${boxCard(b)}</details>`; };
+  // HOW A BOX'S EMS AND CUSTOMS ARE SPLIT, for a box that is already made: each item's weight (EMS follows weight), its EMS share and customs share (customs follows item value), and the No EMS / No customs ticks.
+  // Change a weight or a tick and the new split is previewed straight away (what it was → what it would be); "Apply split" applies it.
+  const splitPanel = (b) => {
+    const has = b.emsTotal > 0 || b.customsTotal > 0, open = splitOpen.has(b.id);
+    const sumE = b.items.reduce((t, i) => t + i.emsShare, 0), sumC = b.items.reduce((t, i) => t + i.customsShare, 0);
+    return `<details class="box-split" data-box-split="${b.id}" ${open ? 'open' : ''} style="margin-top:10px"><summary data-split-sum="${b.id}" style="cursor:pointer"><strong style="font-size:.85rem">How the EMS &amp; customs are split</strong> <span class="sub">${has ? `· EMS ${money(sumE)} · customs ${money(sumC)}` : '· nothing to split yet'}</span></summary>
+      <p class="sub" style="margin:6px 0">EMS is shared by <strong>weight</strong>, customs by <strong>item value</strong>. Change a weight, or tick <em>No EMS / No customs</em>, to re-share it — you'll see the new amounts before anything is saved.</p>
+      <div class="scroll"><table class="grid"><thead><tr><th>Person</th><th>Item</th><th>Weight used (g)</th><th>EMS share</th><th>Customs share</th><th></th></tr></thead><tbody>
+      ${b.items.map((i) => `<tr data-split-row="${i.claimId}"><td>@${esc(i.handle)}</td><td>${esc(i.label)}</td><td><input type="number" min="1" step="1" data-split-w="${b.id}" data-claim="${i.claimId}" value="${i.weightUsedG ?? ''}" style="width:90px"></td>
+        <td data-split-ems>${i.emsExcluded ? '<span class="sub" data-not-charged>not charged</span>' : money(i.emsShare)}</td><td data-split-customs>${i.customsExcluded ? '<span class="sub" data-not-charged>not charged</span>' : money(i.customsShare)}</td>
+        <td style="white-space:nowrap"><label class="chk" style="display:inline-flex; margin:0 8px 0 0"><input type="checkbox" data-split-ne="${b.id}" data-claim="${i.claimId}" ${i.emsExcluded ? 'checked' : ''}> No EMS</label><label class="chk" style="display:inline-flex; margin:0"><input type="checkbox" data-split-nc="${b.id}" data-claim="${i.claimId}" ${i.customsExcluded ? 'checked' : ''}> No customs</label></td></tr>`).join('')}</tbody></table></div>
+      <p class="sub" data-split-note="${b.id}" style="margin:6px 0 0"></p>
+      <div class="btn-row" style="margin-top:6px"><button class="sm" data-act="split-save" data-id="${b.id}" disabled>Apply split</button><button class="sm secondary" data-act="split-reset" data-id="${b.id}" disabled>Discard changes</button></div></details>`;
+  };
   function boxCard(b) {
     const [cls, label] = STATUS[b.status];
     return `<div class="card" data-box="${b.id}" style="background:var(--paper)"><div class="row"><div><strong>Box #${b.id}</strong> <span class="pill ${cls}">${label}</span>
         <div class="sub" style="margin-top:6px">${b.items.map((i) => `@${esc(i.handle)} — ${esc(i.label)}${i.emsExcluded ? ' <span class="pill" data-no-ems>no EMS</span>' : ''}${i.customsExcluded ? ' <span class="pill" data-no-customs>no customs</span>' : ''}${i.itemStatus && ITEM[i.itemStatus] ? ` <span class="pill ${ITEM[i.itemStatus][0]}">${ITEM[i.itemStatus][1]}</span>` : ''} <button type="button" class="ghost sm" data-act="box-remove" data-id="${b.id}" data-claim="${i.claimId}" data-handle="${esc(i.handle)}" data-label="${esc(i.label)}" title="It wasn't in this box — take it out">remove</button>`).join(' · ')}</div>
-        <div class="sub">${b.emsTotal > 0 ? `EMS total: ${money(b.emsTotal)}` : '<span class="pill warn" data-ems-waiting>EMS: waiting for the quote</span>'}${b.totalWeightG ? ` · Box weight: ${b.totalWeightG}g` : ''}${b.customsTotal > 0 ? ` · Customs total: ${money(b.customsTotal)}` : ' · Customs: not added yet'}</div></div>
+        <div class="sub">${b.emsTotal > 0 ? `EMS total: ${money(b.emsTotal)}` : '<span class="pill warn" data-ems-waiting>EMS: waiting for the quote</span>'}${b.totalWeightG ? ` · Box weight: ${b.totalWeightG}g` : ''}${b.customsTotal > 0 ? ` · Customs total: ${money(b.customsTotal)}` : ' · Customs: not added yet'}</div>
+        ${splitPanel(b)}</div>
       <div class="btn-row" style="margin:0">${b.status === 'shipping_requested' ? `<button class="sm" data-act="enroute" data-id="${b.id}" ${b.emsTotal > 0 ? '' : 'disabled title="Add the EMS total first"'}>Mark en route</button>` : ''}${b.status === 'enroute' ? `<button class="sm" data-act="arrived" data-id="${b.id}">Mark arrived</button>` : ''}${b.status !== 'arrived' ? `<button class="sm secondary" data-act="undo" data-id="${b.id}">Undo box</button>` : ''}</div></div>
       ${b.status === 'arrived' ? `<div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--line)"><strong style="font-size:.85rem">Mark ready to pack</strong>
         <p class="sub">Untick anything that isn't actually fine before saving — those stay at "checking parcel" instead of moving on.</p>
@@ -122,7 +137,25 @@
   }
   const msg = (t, ok) => { const m = $('#boxMsg', root); m.textContent = t; m.className = `msg${ok ? ' ok' : ''}`; m.hidden = false; };
 
+  // Live preview of an edited split on a made box: read the box's inputs, ask the server what the new split would be, and show it (was → would be).
+  async function splitPreview(bid) {
+    const box = $(`[data-box-split="${bid}"]`, root); if (!box) return;
+    const items = $$('tr[data-split-row]', box).map((tr) => { const cid = Number(tr.dataset.splitRow), w = Number($('[data-split-w]', tr).value); return { claimId: cid, ...(w > 0 ? { weightG: Math.round(w) } : {}), noEms: $('[data-split-ne]', tr).checked, noCustoms: $('[data-split-nc]', tr).checked }; });
+    const note = $(`[data-split-note="${bid}"]`, box), save = $(`[data-act="split-save"]`, box), reset = $(`[data-act="split-reset"]`, box);
+    const r = await api('POST', `/api/admin/boxes/${bid}/resplit`, { preview: true, items });
+    if (!r.ok) { note.textContent = errText(r); save.disabled = true; reset.disabled = false; return; }
+    let changed = 0;
+    for (const row of r.json.rows) {
+      const tr = $(`tr[data-split-row="${row.claimId}"]`, box), was = (a, b2, ex) => (ex ? '<span class="sub" data-not-charged>not charged</span>' : `${Math.abs(a - b2) > 0.004 ? `<span class="sub" data-was style="text-decoration:line-through">${money(b2)}</span> ` : ''}${money(a)}`);
+      $('[data-split-ems]', tr).innerHTML = was(row.emsShare, row.oldEmsShare, row.noEms); $('[data-split-customs]', tr).innerHTML = was(row.customsShare, row.oldCustomsShare, row.noCustoms);
+      if (Math.abs(row.emsShare - row.oldEmsShare) > 0.004 || Math.abs(row.customsShare - row.oldCustomsShare) > 0.004) changed += 1;
+    }
+    note.textContent = changed ? `${changed} item${changed === 1 ? '' : 's'} would change. Anyone who has already paid more than their new share gets the difference back as credit.` : 'No change to the amounts.';
+    save.disabled = false; reset.disabled = false;
+  }
+
   async function onClick(e) {
+    const sum = e.target.closest?.('summary[data-split-sum]'); if (sum) { const bid = Number(sum.dataset.splitSum); splitOpen.has(bid) ? splitOpen.delete(bid) : splitOpen.add(bid); return; }
     const b = e.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act, id = Number(b.dataset.id);
     if (act === 'box-remove') { if (await GOM.removeItem({ kind: 'box', id, claimId: Number(b.dataset.claim), label: b.dataset.label, handle: b.dataset.handle })) await render(root); return; }
@@ -159,6 +192,15 @@
       const r = await api('POST', `/api/admin/boxes/${id}/ready`, { ready: boxes_.filter((x) => x.checked).map((x) => Number(x.dataset.claim)), checking: boxes_.filter((x) => !x.checked).map((x) => Number(x.dataset.claim)) });
       await render(root); return GOM.toast(r.ok ? 'Saved.' : errText(r), !r.ok);
     }
+    if (act === 'split-reset') { await render(root); return; }
+    if (act === 'split-save') {
+      const box = $(`[data-box-split="${id}"]`, root);
+      const items = $$('tr[data-split-row]', box).map((tr) => { const w = Number($('[data-split-w]', tr).value); return { claimId: Number(tr.dataset.splitRow), ...(w > 0 ? { weightG: Math.round(w) } : {}), noEms: $('[data-split-ne]', tr).checked, noCustoms: $('[data-split-nc]', tr).checked }; });
+      const ok = await GOM.confirm(`Apply this split to box #${id}?\n\nThe new EMS and customs amounts are charged to each person; anyone who has already paid more than their new share gets the difference back as credit.`, { ok: 'Apply split' });
+      if (!ok) return;
+      const r = await api('POST', `/api/admin/boxes/${id}/resplit`, { items }); await render(root);
+      return GOM.toast(r.ok ? 'Split saved.' : errText(r), !r.ok);
+    }
     if (act === 'track') { const r = await api('PATCH', `/api/admin/boxes/${id}`, { trackingId: $(`input[data-track="${id}"]`, root).value }); await render(root); return GOM.toast(r.ok ? 'Tracking saved.' : errText(r), !r.ok); }
     if (act === 'ems') {
       const total = Number($(`input[data-ems="${id}"]`, root).value) || 0;
@@ -180,6 +222,7 @@
 
   async function onChange(e) {
     const t = e.target, act = t.dataset.act;
+    if (t.dataset.splitW !== undefined || t.dataset.splitNe !== undefined || t.dataset.splitNc !== undefined) return splitPreview(Number(t.dataset.splitW ?? t.dataset.splitNe ?? t.dataset.splitNc));
     if (act === 'pick') { t.checked ? selected.add(Number(t.dataset.id)) : selected.delete(Number(t.dataset.id)); return refreshPreview(); }
     if (act === 'noems' || act === 'nocustoms') {                                         // for THIS box only
       const id = Number(t.dataset.id), c = candidates.find((x) => x.claimId === id); if (!c) return;

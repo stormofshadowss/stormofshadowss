@@ -316,3 +316,50 @@ test('UNDOING A BOX THAT WAS MADE WITHOUT EMS, THEN ADDING EMS LATER, both leave
   assert.equal(Number((await app.q("SELECT cost FROM claim_costs WHERE claim_id = ? AND category = 'ems'", [ic]))[0].cost), 5);
   assert.equal((await api('DELETE', `/api/admin/boxes/${id2}`)).status, 200); assert.equal(Number((await app.q("SELECT cost FROM claim_costs WHERE claim_id = ? AND category = 'ems'", [ic]))[0].cost), 0, 'undo takes the EMS off again');
 });
+
+// SEE AND ADJUST THE SPLIT OF A MADE BOX
+test('RESPLIT: the box lists each item\'s weight and shares; a preview changes nothing; saving a new weight re-shares the EMS by weight (still adding up exactly), charges only the change, and keeps the weight on the item', async () => {
+  const [h1, h2] = [fresh('rs'), fresh('rs')]; const a = await arrived(h1, ITEM.album), b = await arrived(h2, ITEM.album);
+  const box = (await mkBox([a, b], { emsTotal: 10, totalWeightG: 0 })).json.id; const bx0 = await boxOf(box);
+  assert.deepEqual(bx0.items.map((i) => [typeof i.weightUsedG, i.emsShare]), [['number', 5], ['number', 5]], 'same size, same weight: even split');
+  const before = [(await claim1(h1)).costs.ems.cost, (await claim1(h2)).costs.ems.cost];
+  const pv = await api('POST', `/api/admin/boxes/${box}/resplit`, { preview: true, items: [{ claimId: a, weightG: 300 }, { claimId: b, weightG: 100 }] });
+  assert.equal(pv.status, 200); assert.deepEqual(pv.json.rows.map((r) => [r.claimId, r.emsShare, r.oldEmsShare]), [[a, 7.5, 5], [b, 2.5, 5]]);
+  assert.deepEqual([(await claim1(h1)).costs.ems.cost, (await claim1(h2)).costs.ems.cost], before, 'a preview changes nothing'); assert.deepEqual((await boxOf(box)).items.map((i) => i.emsShare), [5, 5]);
+  const sv = await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: a, weightG: 300 }, { claimId: b, weightG: 100 }] }); assert.equal(sv.status, 200);
+  assert.deepEqual([(await claim1(h1)).costs.ems.cost, (await claim1(h2)).costs.ems.cost], [7.5, 2.5]);
+  const bx = await boxOf(box); assert.deepEqual(bx.items.map((i) => [i.weightUsedG, i.emsShare]), [[300, 7.5], [100, 2.5]]); assert.equal(sum(bx.items.map((i) => i.emsShare)), 10);
+  assert.equal((await app.q('SELECT weight_g FROM claims WHERE id = ?', [a]))[0].weight_g, 300, 'the weight is kept on the item too');
+  assert.deepEqual((await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [] })).status, 200, 'no changes is harmless'); assert.deepEqual((await boxOf(box)).items.map((i) => i.emsShare), [7.5, 2.5]);
+});
+test('RESPLIT: "No EMS" and "No customs" ticks re-share to the rest, and un-ticking puts it back; customs stays value-based', async () => {
+  const [h1, h2] = [fresh('rt'), fresh('rt')]; const a = await arrived(h1, ITEM.album), b = await arrived(h2, ITEM.hoodie);       // £20 : £50
+  const box = (await mkBox([a, b], { emsTotal: 8, customsTotal: 7 })).json.id;
+  const sh = async () => (await boxOf(box)).items.map((i) => [i.emsShare, i.customsShare]);
+  assert.deepEqual((await sh())[0][1], 2); 
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: a, noEms: true, noCustoms: true }] })).status, 200);
+  assert.deepEqual(await sh(), [[0, 0], [8, 7]], 'the other item carries it all'); assert.deepEqual([(await claim1(h1)).costs.ems.cost, (await claim1(h1)).costs.customs.cost], [0, 0]);
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: a, noEms: false, noCustoms: false }] })).status, 200);
+  assert.equal(sum((await sh()).map((x) => x[0])), 8); assert.equal(sum((await sh()).map((x) => x[1])), 7); assert.equal((await sh())[0][1], 2, 'customs back to 2:5 by value');
+});
+test('RESPLIT: money already paid is respected — a lower share returns the extra as credit', async () => {
+  const [h1, h2] = [fresh('rp'), fresh('rp')]; const c1 = await joinerSession(app, `${h1}@x.com`, h1);
+  const a = await arrived(h1, ITEM.album), b = await arrived(h2, ITEM.album); const box = (await mkBox([a, b], { emsTotal: 10 })).json.id;
+  const owes = (await app.api('GET', '/api/my/summary', undefined, c1)).json.owed.total; const pay = await app.api('POST', '/api/my/payments', { method: 'PayPal', amount: owes, reference: 'RP' }, c1); assert.equal(pay.status, 201); await api('POST', `/api/admin/payments/${pay.json.id}/verify`, {});
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: a, weightG: 100 }, { claimId: b, weightG: 300 }] })).status, 200);
+  assert.equal((await claim1(h1)).costs.ems.cost, 2.5); const s = (await app.api('GET', '/api/my/summary', undefined, c1)).json; assert.equal(s.credit, 2.5, 'the £2.50 they paid beyond their new share is credit'); assert.equal(s.owed.total, 0);
+});
+test('RESPLIT: refusals — an item that is not in the box, every item "no EMS", an unknown box, bad weights, signed out', async () => {
+  const h = fresh('rr'); const a = await arrived(h, ITEM.album), stray = await arrived(fresh('rr'), ITEM.album); const box = (await mkBox([a], { emsTotal: 5 })).json.id;
+  let r = await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: stray, weightG: 10 }] }); assert.deepEqual([r.status, r.json.code], [400, 'not_in_box']);
+  r = await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: a, noEms: true }] }); assert.deepEqual([r.status, r.json.code], [409, 'no_ems_carrier']); assert.equal((await boxOf(box)).items[0].emsShare, 5, 'refused: nothing changed');
+  assert.equal((await api('POST', '/api/admin/boxes/999999/resplit', { items: [] })).status, 404);
+  for (const bad of [0, -5, 1.5]) assert.equal((await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: a, weightG: bad }] })).status, 400);
+  assert.ok([401, 403].includes((await app.api('POST', `/api/admin/boxes/${box}/resplit`, { items: [] })).status));
+});
+test('RESPLIT on a box still waiting for EMS: weights and ticks are saved, nothing charged, and the EMS added later uses the new weights', async () => {
+  const [h1, h2] = [fresh('rw'), fresh('rw')]; const a = await arrived(h1, ITEM.album), b = await arrived(h2, ITEM.album); const box = (await mkBox([a, b], { emsTotal: undefined })).json.id;
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/resplit`, { items: [{ claimId: a, weightG: 300 }, { claimId: b, weightG: 100 }] })).status, 200);
+  assert.deepEqual((await boxOf(box)).items.map((i) => i.emsShare), [0, 0]);
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/ems`, { emsTotal: 8 })).status, 200); assert.deepEqual((await boxOf(box)).items.map((i) => i.emsShare), [6, 2], 'the EMS follows the weights you set');
+});

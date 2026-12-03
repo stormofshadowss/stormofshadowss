@@ -118,11 +118,11 @@ test('a box goes en route, then arrives; once arrived, you tick what is fine —
   assert.match(toast(p), /Saved/);
   assert.match(text(p, `[data-box="${box}"]`), new RegExp(`@${a} — Album Ready to pack.*@${b} — Album Checking parcel`));
   assert.deepEqual([(await claim1(a)).pipeline, (await claim1(b)).pipeline], ['ready to pack / on hand', 'checking parcel']);
-  assert.equal(p.q('details'), null, 'still active while something is being checked');
+  assert.equal(p.q('details.box-fold'), null, 'still active while something is being checked');
   await p.click(p.q(`input[data-ready="${box}"][data-claim="${ib}"]`));                          // problem sorted
   await p.click(p.byText('button', 'Save ready-to-pack selections', boxCard(p, box)));
-  assert.match(text(p, 'details summary'), new RegExp(`^Box #${box} On hand — .* · 2 items$`)); assert.equal(p.q(`[data-boxes-to-check] [data-box="${box}"]`), null, 'no longer under To check');
-  assert.ok(p.q(`[data-boxes-checked] details [data-box="${box}"]`), 'the finished box moved into Checked and ready');
+  assert.match(text(p, 'details.box-fold summary'), new RegExp(`^Box #${box} On hand — .* · 2 items$`)); assert.equal(p.q(`[data-boxes-to-check] [data-box="${box}"]`), null, 'no longer under To check');
+  assert.ok(p.q(`[data-boxes-checked] details.box-fold [data-box="${box}"]`), 'the finished box moved into Checked and ready');
   assert.deepEqual([p.errors, p.native], [[], 0]);
   p.close();
 });
@@ -212,4 +212,22 @@ test('A BOX WITHOUT EMS: the form lets you create it with the EMS left blank; th
   assert.match(text(p, '[data-box]'), /EMS total: £9\.50/); assert.equal(p.q('[data-box] button[data-act="enroute"]').disabled, false, 'now it can go');
   assert.equal(p.q(`input[data-ems="${id}"]`).value, '9.5'); assert.deepEqual([p.errors, p.native], [[], 0]);
   p.close();
+});
+
+test('A MADE BOX SHOWS HOW IT IS SPLIT: per item weight, EMS and customs shares; editing a weight or tick previews the new amounts (was → now) without saving; Apply split applies; Discard reverts', async () => {
+  const [a, b] = [fresh('sp'), fresh('sp')];
+  const ia = await arrived(a, ITEM.album), ib = await arrived(b, ITEM.album);
+  const mk = await api('POST', '/api/admin/boxes', { claimIds: [ia, ib], emsTotal: 10, customsTotal: 6 }); assert.equal(mk.status, 201); const id = mk.json.id;
+  const p = await open(); const bx = boxCard(p, id); assert.ok(bx, 'the box card'); const panel = p.q(`[data-box-split="${id}"]`, bx); assert.ok(panel, 'the split panel');
+  assert.match(text(p, `[data-box-split="${id}"] summary`), /How the EMS & customs are split.*EMS £10\.00.*customs £6\.00/);
+  const rows = p.qa('tr[data-split-row]', panel); assert.equal(rows.length, 2); assert.match(p.text(rows[0]), new RegExp(`@${a}.*Album.*£5\\.00.*£3\\.00`)); assert.match(p.text(rows[1]), new RegExp(`@${b}`));
+  assert.equal(p.q('[data-act="split-save"]', panel).disabled, true, 'nothing to save yet');
+  const w = p.q(`input[data-split-w][data-claim="${ia}"]`, panel); const base = Number(w.value); assert.ok(base > 0);
+  w.value = String(base * 3); w.dispatchEvent(new p.window.Event('change', { bubbles: true })); await sleep(300); await p.settle();
+  assert.match(p.text(rows[0]), /£7\.50/); assert.ok(p.q('[data-was]', rows[0]), 'shows what it was'); assert.match(text(p, `[data-split-note="${id}"]`), /1 item would change|2 items would change/); assert.equal(p.q('[data-act="split-save"]', panel).disabled, false);
+  assert.deepEqual((await claim1(a)).costs.ems.cost, 5, 'previewing saved nothing');
+  const ne = p.q(`input[data-split-nc][data-claim="${ib}"]`, panel); ne.checked = true; ne.dispatchEvent(new p.window.Event('change', { bubbles: true })); await sleep(300); await p.settle(); assert.match(p.text(rows[1]), /not charged/); assert.match(p.text(rows[0]), /£6\.00/, 'the other item now carries all the customs');
+  await p.click(p.q('[data-act="split-save"]', panel)); await press(p, 'Apply split'); await sleep(300); await p.settle();
+  assert.deepEqual([(await claim1(a)).costs.ems.cost, (await claim1(b)).costs.ems.cost, (await claim1(a)).costs.customs.cost, (await claim1(b)).costs.customs.cost], [7.5, 2.5, 6, 0]);
+  assert.match(text(p, `[data-box="${id}"] tr[data-split-row]`), /£7\.50/); assert.deepEqual([p.errors, p.native], [[], 0]); p.close();
 });
