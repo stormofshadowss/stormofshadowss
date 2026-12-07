@@ -231,3 +231,17 @@ test('A MADE BOX SHOWS HOW IT IS SPLIT: per item weight, EMS and customs shares;
   assert.deepEqual([(await claim1(a)).costs.ems.cost, (await claim1(b)).costs.ems.cost, (await claim1(a)).costs.customs.cost, (await claim1(b)).costs.customs.cost], [7.5, 2.5, 6, 0]);
   assert.match(text(p, `[data-box="${id}"] tr[data-split-row]`), /£7\.50/); assert.deepEqual([p.errors, p.native], [[], 0]); p.close();
 });
+
+test('THE SPLIT CAN BE ADJUSTED AFTER THE BOX IS EN ROUTE AND AFTER IT HAS ARRIVED (e.g. tick "No customs" late, once the customs bill shows an item was exempt)', async () => {
+  const [a, b] = [fresh('lt'), fresh('lt')];
+  const ia = await arrived(a, ITEM.album), ib = await arrived(b, ITEM.hoodie);                         // £20 : £50
+  const box = (await api('POST', '/api/admin/boxes', { claimIds: [ia, ib], emsTotal: 6 })).json.id; assert.equal((await api('POST', `/api/admin/boxes/${box}/customs`, { customsTotal: 7 })).status, 200);
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/enroute`, {})).status, 200);
+  const p = await open(); await sub(p, 'enroute'); assert.ok(p.q(`[data-boxes-enroute] [data-box-split="${box}"]`), 'the split is there on an en route box');
+  const nc = p.q(`input[data-split-nc][data-claim="${ia}"]`); assert.ok(nc && !nc.disabled, 'the No customs tick is usable en route'); nc.checked = true; nc.dispatchEvent(new p.window.Event('change', { bubbles: true })); await sleep(300); await p.settle();
+  assert.match(text(p, `tr[data-split-row="${ia}"]`), /not charged/); assert.equal(p.q('[data-act="split-save"]').disabled, false);
+  await p.click(p.q(`[data-box-split="${box}"] [data-act="split-save"]`)); await press(p, 'Apply split'); await sleep(300); await p.settle();
+  assert.deepEqual([(await claim1(a)).costs.customs.cost, (await claim1(b)).costs.customs.cost], [0, 7], 'the exempt item carries none; the other takes it all');
+  assert.equal((await api('POST', `/api/admin/boxes/${box}/arrived`, {})).status, 200); await p.close();
+  const p2 = await open(); await sub(p2, 'onhand'); const nc2 = p2.q(`[data-boxes-to-check] input[data-split-nc][data-claim="${ia}"]`); assert.ok(nc2 && nc2.checked && !nc2.disabled, 'still there, and ticked, once arrived'); p2.close();
+});

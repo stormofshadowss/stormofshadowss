@@ -57,7 +57,7 @@ test('IT IS REFUSED, WITH NOTHING CHANGED, WHEN: the request is already packed, 
   r = await add(p, parcel, [mineElsewhere]); assert.deepEqual([r.status, r.json.code], [409, 'already_requested'], 'already in another request');
   const pend = await ready(p); await api('POST', '/api/my/cancel-requests', { claimId: pend, reason: 'changed my mind' }, p.cookie).catch(() => null); await app.q("INSERT IGNORE INTO cancel_requests (claim_id, joiner_id, status, reason) SELECT ?, joiner_id, 'pending', 'x' FROM claims WHERE id = ?", [pend, pend]); r = await add(p, parcel, [pend]); assert.deepEqual([r.status, r.json.code], [409, 'cancel_pending']);
   const theirs = await ready(other); assert.equal((await add(p, parcel, [theirs])).status, 403, "someone else's item"); assert.equal((await add(other, parcel, [await ready(other)], other.cookie)).status, 404, "someone else's parcel");
-  assert.equal((await add(p, parcel, [])).status, 400); assert.equal((await add(p, parcel, Array.from({ length: 51 }, (_, i) => i + 1))).status, 400); assert.equal((await add(p, 99999999, [await ready(p)])).status, 404);
+  assert.equal((await add(p, parcel, [])).status, 400); assert.equal((await add(p, parcel, Array.from({ length: 1001 }, (_, i) => i + 1))).status, 400); assert.equal((await add(p, 99999999, [await ready(p)])).status, 404);
   assert.deepEqual((await inParcel(parcel)).map((i) => i.id), [a], 'nothing was added by any of those'); void otherParcel;
   const late = await ready(p); await app.q("UPDATE parcels SET status = 'packed' WHERE id = ?", [parcel]); r = await add(p, parcel, [late]); assert.deepEqual([r.status, r.json.code], [409, 'parcel_not_open']); assert.match(r.json.error, /already been packed, so it's too late to add items/); assert.equal((await inParcel(parcel)).length, 1);
   const mine = (await api('GET', '/api/my/parcels', undefined, p.cookie)).json.parcels.find((x) => x.id === parcel); assert.equal(mine.canAddItems, false, 'once packed, the screen no longer offers it');
@@ -110,4 +110,13 @@ test('TWO PRESSES AT ONCE for the same item add it exactly once', async () => {
 test('A BLOCKED HANDLE\'S ITEMS CANNOT BE ADDED TO A PARCEL (the owner\'s or a friend\'s); nothing is added', async () => {
   const p = await person(), friend = await person(); const parcel = await shareWith(p, friend, [await ready(friend)]); const f2 = await ready(friend); assert.equal((await api('POST', '/api/admin/joiners/block', { handle: friend.h, reason: 'test' })).status, 200);
   const r = await add(friend, parcel, [f2], friend.cookie); assert.ok([403, 409].includes(r.status), `${r.status} ${r.text}`); assert.equal((await inParcel(parcel)).filter((i) => i.id === f2).length, 0, 'nothing was added'); assert.equal(r.json.error, "A blocked handle's items can't be added to a parcel.");
+});
+
+test('NO 50-ITEM LIMIT: 55 more items can be added to a request in one go; the friend-accept and add-items routes accept long lists (not "at most 50"), but still bound a runaway one', async () => {
+  const p = await person(); const first = await ready(p); const parcel = await request(p, [first]);
+  const more = []; for (let i = 0; i < 55; i++) more.push(await ready(p));
+  const r = await add(p, parcel, more); assert.equal(r.status, 201, r.text); assert.equal(r.json.added, 55); assert.equal((await inParcel(parcel)).length, 56);
+  const sixty = Array.from({ length: 60 }, (_, i) => i + 1), absurd = Array.from({ length: 1001 }, (_, i) => i + 1);
+  assert.notEqual((await api('POST', '/api/my/parcels/99999999/companion/accept', { claimIds: sixty }, p.cookie)).status, 400, 'a long list is not refused for its length');
+  assert.equal((await api('POST', '/api/my/parcels/99999999/companion/accept', { claimIds: absurd }, p.cookie)).status, 400, 'a runaway one still is');
 });

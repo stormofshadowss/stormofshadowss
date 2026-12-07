@@ -18,6 +18,8 @@ import { CATS, round2 } from '../lib/money.js';
 
 const READY = 'ready to pack / on hand';
 const twoDp = (v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+// Most items one request may name (a parcel, a payment, adding to a parcel). Not meant to be reachable by a real person — it only stops a runaway request from naming millions of ids.
+const MAX_CLAIMS = 1000;
 
 // "@a, @b @c" or ["@a", "@b"] → the handles named
 const handlesOf = (v) => (Array.isArray(v) ? v : String(v || '').split(/[\s,;]+/)).map((h) => h.trim()).filter(Boolean);
@@ -230,7 +232,7 @@ export function meRoutes(app, { pool }) {
   // ── parcels: request shipping, see the queue, confirm it arrived ──
   app.post('/api/my/parcels', auth, wrap(async (req, res) => {
     const b = z.object({
-      claimIds: z.array(z.number().int().positive()).min(1).max(50), method: z.string().trim().min(1).max(60),
+      claimIds: z.array(z.number().int().positive()).min(1).max(MAX_CLAIMS), method: z.string().trim().min(1).max(60),
       declaredValue: z.enum(['true', 'reduced']).optional(), notes: z.string().trim().max(1000).optional(), bias: z.string().trim().max(80).optional(),
       lomoName: z.string().trim().max(80).optional(), shareWith: z.union([z.string().trim().max(400), z.array(z.string().trim().max(60)).max(4)]).optional(),
       addressConfirmed: z.literal(true, { errorMap: () => ({ message: 'Please confirm your address is still correct' }) }),
@@ -284,7 +286,7 @@ export function meRoutes(app, { pool }) {
   // ADD ITEMS to a request that hasn't been packed: more of your items have arrived and could go out together. Your own items only (any of your handles); the request keeps its place in the queue.
   // If the GOM has already put postage / packaging on it, the SAME totals are re-shared across all the items (only the differences move) and the parcel is flagged for the GOM to check the postage.
   app.post('/api/my/parcels/:id/items', auth, wrap(async (req, res) => {
-    const b = z.object({ claimIds: z.array(z.number().int().positive()).min(1).max(50) }).parse(req.body);
+    const b = z.object({ claimIds: z.array(z.number().int().positive()).min(1).max(MAX_CLAIMS) }).parse(req.body);
     const parcelId = Number(req.params.id), ids = [...new Set(b.claimIds)];
     const handlesAll = await accountHandles(req.account.id), handleIds = new Set(handlesAll.map((h) => h.id));
     const [owned] = await pool.query('SELECT id, joiner_id FROM claims WHERE id IN (?)', [ids]); const ownerOf = new Map(owned.map((c) => [c.id, c.joiner_id]));
@@ -445,7 +447,7 @@ export function meRoutes(app, { pool }) {
 
   // ── sharing a parcel with friends ──
   app.post('/api/my/parcels/:id/companion/accept', auth, wrap(async (req, res) => {
-    const b = z.object({ claimIds: z.array(z.number().int().positive()).min(1, 'Choose at least one of your items to put in the parcel').max(50), bias: z.string().trim().max(80).optional(), lomoName: z.string().trim().max(80).optional(), notes: z.string().trim().max(1000).optional() }).parse(req.body);
+    const b = z.object({ claimIds: z.array(z.number().int().positive()).min(1, 'Choose at least one of your items to put in the parcel').max(MAX_CLAIMS), bias: z.string().trim().max(80).optional(), lomoName: z.string().trim().max(80).optional(), notes: z.string().trim().max(1000).optional() }).parse(req.body);
     const joiner = await resolveJoiner(pool, req);
     await withTx(pool, (conn) => acceptCompanion(conn, { parcelId: Number(req.params.id), friendId: joiner.id, ...b }));
     res.json({ ok: true });

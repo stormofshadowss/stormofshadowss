@@ -447,3 +447,11 @@ test('checklist: ticks belong to one parcel — a cancelled and re-requested par
 });
 
 const claimsOfHandle = async (h) => (await app.api('GET', `/api/admin/claims?handle=${h}`, undefined, admin)).json.claims;
+
+test('there is no 50-item limit: one person can request shipping for 60 items in a single parcel (and an absurd request is still refused)', async () => {
+  const c = await joinerSession(app, 'big60@x.com', 'big60'); assert.equal((await addr(c)).status, 200);
+  const ids = await readyItems('big60', ...Array.from({ length: 60 }, () => w.keyring));
+  assert.equal(ids.length, 60);
+  const r = await request(c, { claimIds: ids }); assert.equal(r.status, 201, JSON.stringify(r.json)); assert.equal((await myParcels(c))[0].items.length, 60);
+  const huge = await request(c, { claimIds: Array.from({ length: 1001 }, (_, i) => i + 1) }); assert.equal(huge.status, 400, 'a runaway request is still bounded');
+});
