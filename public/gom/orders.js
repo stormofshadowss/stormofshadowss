@@ -169,7 +169,17 @@
         <div class="full" data-setonly hidden><label class="chk"><input type="checkbox" name="requiresFullSet"> Every part must be claimed — a set that doesn't fill can't go ahead</label></div>
       </div>
       <p class="msg" data-msg hidden></p>
-      <div class="btn-row"><button type="submit">Add item</button></div></form></details></div>`;
+      <div class="btn-row"><button type="submit">Add item</button></div></form></details>
+      <details id="pairSetsBox" class="add-item" style="margin-top:8px" ${o.isCards ? 'hidden' : ''}><summary>Add a set for every member — e.g. each member's pouch + photocard (both needed per member)</summary>
+      <form data-form="pair-sets" data-id="${o.id}" style="margin-top:12px"><p class="sub" style="margin-top:0">Makes one small member set per member, all at once. Each set has the same parts at the same prices, and <strong>only that member's own parts depend on each other</strong> — so Lee Know's set can go ahead without Bang Chan's.</p><div class="formgrid">
+        <div class="span2"><label>What it is (the title)</label><input name="title" maxlength="120" required placeholder="e.g. Laptop pouch + photocard"></div>
+        <div class="full"><label>Members (comma-separated) — each gets their own set</label><input name="extra" required placeholder="Bang Chan, Lee Know, …"><div class="btn-row" style="margin-top:6px"><button type="button" class="sm secondary" data-act="fill-members">Use the group's members</button></div></div>
+        <div class="full"><label>The parts and their prices (comma-separated, Name=price)</label><input name="parts" required placeholder="Pouch=8, Photocard=3"><div class="sub">The same for every member's set. A pair needs at least two parts, each with a price.</div></div>
+        <div class="full"><label class="chk"><input type="checkbox" name="requiresFullSet" checked> Every part must be claimed — a member's set that doesn't fill can't go ahead</label></div>
+        <div><label>Size (for postage)</label><select name="sizeBucket"><option>XS</option><option>S</option><option selected>M</option><option>L</option><option>XL</option></select></div>
+        ${dateInput('paymentDeadline', '', "Pay by (blank = the GO's date)")}<div>${dateInput('closeDate', '', 'Closes (blank = when the group order closes)')}</div>
+        <div><label>Proxy (blank = the GO's)</label><input name="proxy" list="proxyList" maxlength="80"></div>
+      </div><p class="msg" data-msg hidden></p><div class="btn-row"><button type="submit">Add a set for each member</button></div></form></details></div>`;
   }
 
   // Fixed claimers: regulars who always want a particular member of a set item. Each gets that part reserved in the earliest set that has it free.
@@ -413,6 +423,13 @@
       if (!r.ok) return showMsg(form, errText(r));
       if (data.newBonusTitle) await render(root);                                                              // the offer just created a bonus item: show it in your items list
       benefitEdit = null; await loadBenefits(); if (benefitOpen) await loadWho(); draw(); GOM.toast('Offer saved.');
+    } else if (kind === 'pair-sets') {
+      let parts; try { parts = parseExtra('set', val(form, 'parts')).members.map((m) => (typeof m === 'string' ? { name: m, price: null } : m)); } catch (err) { return showMsg(form, err.message); }
+      if (parts.length < 2 || parts.some((x) => x.price === null)) return showMsg(form, 'Give at least two parts, each with a price — for example Pouch=8, Photocard=3.');
+      const members = val(form, 'extra').split(',').map((t) => t.trim()).filter(Boolean); if (!members.length) return showMsg(form, 'Add at least one member.');
+      const r = await api('POST', `/api/admin/orders/${form.dataset.id}/paired-sets`, { title: val(form, 'title'), members, parts, requiresFullSet: form.elements.requiresFullSet.checked, sizeBucket: val(form, 'sizeBucket'), paymentDeadline: val(form, 'paymentDeadline') || null, closeDate: val(form, 'closeDate') || null, proxy: val(form, 'proxy') || null });
+      if (!r.ok) return showMsg(form, errText(r));
+      await reload(true); GOM.toast(`Made ${r.json.ids.length} set${r.json.ids.length === 1 ? '' : 's'}.`);
     } else if (kind === 'new-item') {
       if (!form.elements.priceTbc.checked && val(form, 'price') === '') return showMsg(form, 'Enter a price, or tick "price to be confirmed".');   // an empty box must never become £0.00
       const type = val(form, 'type');

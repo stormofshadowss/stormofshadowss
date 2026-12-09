@@ -52,3 +52,14 @@ test('NOBODY LEFT TO CARRY THE EMS: the preview says so plainly and the box is n
   const p = await warehouse(); for (const c of [A, B]) await p.click(p.q(`tr[data-cand="${c.id}"] input[data-act="pick"]`)); await p.type(p.q('#boxEms'), '5'); await sleep(400); await p.settle(); assert.match(p.text(p.q('#boxPreview')), /^Every item in this box is set to carry no EMS — untick at least one/);
   await p.click(p.q('[data-act="create"]')); await sleep(400); assert.match(p.text(p.q('#boxMsg')), /^Every item in this box is set to carry no EMS/); assert.equal((await app.q('SELECT COUNT(*) AS n FROM box_items WHERE claim_id IN (?)', [[A.id, B.id]]))[0].n, 0); p.close();
 });
+
+test('ADD A SET FOR EVERY MEMBER (screen): fill the title, members and parts with prices; one set per member appears in the items list; a bad part list is refused with a message and nothing is made', async () => {
+  const go = await goOrder(); const p = await itemsPage(go); const f = p.q('form[data-form="pair-sets"]'); assert.ok(f, 'the form is there'); assert.equal(f.elements.requiresFullSet.checked, true, 'every part required by default');
+  f.elements.title.value = 'Laptop pouch + photocard'; f.elements.extra.value = 'Bang Chan, Lee Know'; f.elements.parts.value = 'Pouch'; await p.submit(f); await sleep(300); await p.settle();
+  assert.match(p.text(p.q('form[data-form="pair-sets"] [data-msg]')), /at least two parts, each with a price/); assert.equal((await api('GET', '/api/admin/orders')).json.orders.find((o) => o.id === go).items.length, 0);
+  const f1 = p.q('form[data-form="pair-sets"]'); f1.elements.parts.value = 'Pouch=8, Photocard'; await p.submit(f1); await sleep(300); await p.settle(); assert.match(p.text(p.q('form[data-form="pair-sets"] [data-msg]')), /each with a price/, 'a part with no price is refused'); assert.equal((await api('GET', '/api/admin/orders')).json.orders.find((o) => o.id === go).items.length, 0);
+  const f2 = p.q('form[data-form="pair-sets"]'); f2.elements.title.value = 'Laptop pouch + photocard'; f2.elements.extra.value = 'Bang Chan, Lee Know'; f2.elements.parts.value = 'Pouch=8, Photocard=3'; await p.submit(f2); await sleep(500); await p.settle();
+  const made = (await api('GET', '/api/admin/orders')).json.orders.find((o) => o.id === go).items; assert.deepEqual(made.map((i) => i.title), ['Bang Chan — Laptop pouch + photocard', 'Lee Know — Laptop pouch + photocard']);
+  assert.ok(made.every((i) => i.type === 'set' && i.requiresFullSet && i.members.length === 2));
+  assert.match(p.text(p.q('#itemsPanel')), /Bang Chan — Laptop pouch \+ photocard[\s\S]*Lee Know — Laptop pouch \+ photocard/); assert.deepEqual([p.errors, p.native], [[], 0]); p.close();
+});

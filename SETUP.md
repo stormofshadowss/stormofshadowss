@@ -880,3 +880,12 @@ Nothing to run by hand. Every box card (**Warehouse → Boxes**, in *Boxes being
 - Applying works like the EMS/customs totals do: only the **change** is added to (or taken off) what each person owes, anyone who has **already paid more than their new share gets the difference back as credit**, and the shares always add up exactly to the box's totals. It also works on a box that is **still waiting for its EMS** — the weights and ticks are saved and the EMS you add later uses them.
 - The weight you set is **kept on the item itself**, so if you later take an item out of the box, the re-share starts from your weights.
 - It is refused if every item is set to *No EMS* (or *No customs*) while the box has that total — the money would have nowhere to go.
+
+### A set for every member (e.g. each member's pouch + photocard)
+No migration. When a set is really **one small pair per member** — Bang Chan's pouch + Bang Chan's photocard, Lee Know's pouch + Lee Know's photocard — one big set makes the whole thing wait for every part to be claimed. Instead use **Group Orders → open the order → "Add a set for every member"** (under the Add item form):
+- **What it is:** a title, e.g. *Laptop pouch + photocard*.
+- **Members:** comma-separated, or **Use the group's members**. Each gets **their own set**, titled *Bang Chan — Laptop pouch + photocard*.
+- **The parts and prices:** comma-separated `Name=price`, e.g. `Pouch=8, Photocard=3` — the same two (or more) parts and prices for every member. At least two parts, each with a price.
+- **Every part must be claimed** is **ticked by default**, so a member's set only goes ahead once *both* of that member's parts are claimed. **Only that member's own parts depend on each other**: Lee Know's pouch + photocard can be secured and ordered while Bang Chan's pouch is still waiting for its photocard. Untick it if a lone pouch or photocard may go ahead by itself.
+- Size, pay-by, closes and proxy are applied to every set. They're **all made together or not at all** (nothing is made if something is wrong, with the reason shown). Afterwards each is an ordinary member set: edit it, secure it in the **Sets** tab, split or raffle an open part, fill gaps, etc.
+- **Trade-off:** joiners see **one tile per member** in the shop instead of one grid. Up to 30 members at a time.

@@ -295,6 +295,23 @@ export function catalogRoutes(app, { pool, cfg }) {
     res.json({ ok: true });
   }));
 
+  // Creates one item (and its members / variants) inside the caller's transaction. Used by the single-item route and the 'a set for every member' route, so both follow the same rules.
+  async function createItem(conn, req, orderId, b, parts) {
+      const [[o]] = await conn.query('SELECT id, title, close_date, cancelled_at, archived_at FROM group_orders WHERE id = ?', [orderId]);
+      if (!o) throw notFound('No such order');
+      if (o.cancelled_at || o.archived_at) throw conflict(`“${o.title}” is ${o.cancelled_at ? 'cancelled' : 'archived'}, so items can't be added to it.`, 'bad_target');          // (e.g. from a page that was left open)
+      checkItemCloseDate(b.closeDate, o.close_date);
+      const proxyId = await proxyIdFor(conn, b.proxy);
+      const [[mx]] = await conn.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM items WHERE order_id = ?', [orderId]);            // a new item goes to the end of the list
+      const [r] = await conn.query(
+        'INSERT INTO items (order_id, item_type, title, description, price, price_tbc, size_bucket, weight_g, payment_deadline, close_date, proxy_id, requires_full_set, purchase_limit, limit_scope, hidden_from_public, no_ems, no_customs, sort_order, no_proxy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [orderId, b.type, b.title, b.description || null, b.priceTbc ? 0 : b.price, b.priceTbc ? 1 : 0, b.sizeBucket || 'M', b.weightG ?? null, b.paymentDeadline || null, b.closeDate || null, proxyId, b.requiresFullSet ? 1 : 0, b.purchaseLimit || null, hasOptions(b.type) && b.limitScope === 'option' ? 'option' : 'item', b.hidden ? 1 : 0, b.noEms ? 1 : 0, b.noCustoms ? 1 : 0, mx.n, b.noProxy ? 1 : 0]);
+      for (const [i, m] of parts.entries()) await conn.query('INSERT INTO item_members (item_id, name, price, sort_order) VALUES (?,?,?,?)', [r.insertId, m.name, m.price, i]);
+      for (const [i, v] of (b.variants || []).entries()) await conn.query('INSERT INTO item_variants (item_id, label, sort_order) VALUES (?,?,?)', [r.insertId, v, i]);
+      await audit(conn, req.account.id, 'item.create', 'item', r.insertId);
+      return r.insertId;
+  }
+
   app.post('/api/admin/orders/:id/items', requireAdmin, wrap(async (req, res) => {
     const orderId = Number(req.params.id);
     const b = z.object({
@@ -314,22 +331,30 @@ export function catalogRoutes(app, { pool, cfg }) {
     if (parts.some((p) => p.price !== null) && b.type !== 'set' && b.type !== 'independent') throw bad('Member prices only apply to member sets and member items');          // a size of an independent item can have its own price
     if (b.requiresFullSet && b.type !== 'set') throw bad('"Every part must be claimed" only applies to sets');
     if (b.type === 'size' && !(b.variants || []).length) throw bad('Size items need at least one size');
-    const id = await withTx(pool, async (conn) => {
-      const [[o]] = await conn.query('SELECT id, title, close_date, cancelled_at, archived_at FROM group_orders WHERE id = ?', [orderId]);
-      if (!o) throw notFound('No such order');
-      if (o.cancelled_at || o.archived_at) throw conflict(`“${o.title}” is ${o.cancelled_at ? 'cancelled' : 'archived'}, so items can't be added to it.`, 'bad_target');          // (e.g. from a page that was left open)
-      checkItemCloseDate(b.closeDate, o.close_date);
-      const proxyId = await proxyIdFor(conn, b.proxy);
-      const [[mx]] = await conn.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM items WHERE order_id = ?', [orderId]);            // a new item goes to the end of the list
-      const [r] = await conn.query(
-        'INSERT INTO items (order_id, item_type, title, description, price, price_tbc, size_bucket, weight_g, payment_deadline, close_date, proxy_id, requires_full_set, purchase_limit, limit_scope, hidden_from_public, no_ems, no_customs, sort_order, no_proxy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        [orderId, b.type, b.title, b.description || null, b.priceTbc ? 0 : b.price, b.priceTbc ? 1 : 0, b.sizeBucket || 'M', b.weightG ?? null, b.paymentDeadline || null, b.closeDate || null, proxyId, b.requiresFullSet ? 1 : 0, b.purchaseLimit || null, hasOptions(b.type) && b.limitScope === 'option' ? 'option' : 'item', b.hidden ? 1 : 0, b.noEms ? 1 : 0, b.noCustoms ? 1 : 0, mx.n, b.noProxy ? 1 : 0]);
-      for (const [i, m] of parts.entries()) await conn.query('INSERT INTO item_members (item_id, name, price, sort_order) VALUES (?,?,?,?)', [r.insertId, m.name, m.price, i]);
-      for (const [i, v] of (b.variants || []).entries()) await conn.query('INSERT INTO item_variants (item_id, label, sort_order) VALUES (?,?,?)', [r.insertId, v, i]);
-      await audit(conn, req.account.id, 'item.create', 'item', r.insertId);
-      return r.insertId;
-    });
+    const id = await withTx(pool, (conn) => createItem(conn, req, orderId, b, parts));
     res.status(201).json({ id });
+  }));
+
+  // A SET FOR EVERY MEMBER (e.g. each member's pouch + photocard, both needed, nothing else depends on it): one small member set per member, all made together or not at all.
+  // The part list is the same for every set (a name and a price each), "every part must be claimed" is on unless switched off, and the titles read "Bang Chan — Laptop pouch + photocard".
+  app.post('/api/admin/orders/:id/paired-sets', requireAdmin, wrap(async (req, res) => {
+    const orderId = Number(req.params.id);
+    const b = z.object({
+      title: z.string().trim().min(1).max(120), members: z.array(z.string().trim().min(1).max(40)).min(1).max(30),
+      parts: z.array(z.object({ name: z.string().trim().min(1).max(80), price: money })).min(2, 'A pair needs at least two parts (for example pouch and photocard).').max(10),
+      requiresFullSet: z.boolean().optional(), sizeBucket: z.enum(['XS', 'S', 'M', 'L', 'XL']).optional(), paymentDeadline: date, closeDate: date, proxy: z.string().trim().max(80).nullable().optional(),
+    }).parse(req.body);
+    if (new Set(b.members.map((m) => m.toLowerCase())).size !== b.members.length) throw bad('Each member can only be listed once.');
+    if (new Set(b.parts.map((x) => x.name.toLowerCase())).size !== b.parts.length) throw bad('Each part needs its own name.');
+    const ids = await withTx(pool, async (conn) => {
+      const out = [];
+      for (const member of b.members) {
+        const item = { type: 'set', title: `${member} — ${b.title}`.slice(0, 160), price: b.parts[0].price, requiresFullSet: b.requiresFullSet !== false, sizeBucket: b.sizeBucket, paymentDeadline: b.paymentDeadline, closeDate: b.closeDate, proxy: b.proxy };
+        out.push(await createItem(conn, req, orderId, item, b.parts.map((x) => ({ name: x.name, price: x.price }))));
+      }
+      return out;
+    });
+    res.status(201).json({ ids });
   }));
 
   // Per-item proxy and pay-by date (blank = use the GO's).
