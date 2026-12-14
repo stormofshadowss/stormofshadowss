@@ -322,50 +322,112 @@
   }
 
 
-  // Joiners' requests BY LINK (orders that allow it). The site read each page; you check the name and set the £ price, then approve: the item is added to the order (once per link —
-  // a second person asking for the same link joins the same item) and their claim is made. The $ → £ rate is yours to set; it's remembered in this browser.
+  // Joiners' requests BY LINK (orders that allow it), GROUPED BY PRODUCT so you can see what you need in total. The site read each page; you pick the variant when the link didn't name one,
+  // check the name, set the £ price and approve — one row, or everything in the group at once. Each variant becomes its own item in the order (a second person asking for the same product +
+  // variant joins it). The $ → £ rate is yours to set; it's remembered in this browser.
   const rate = () => { try { const r = Number(localStorage.getItem('gom.usdgbp')); return r > 0 ? r : 0.8; } catch { return 0.8; } };
   // the shop's price in £: as it is when the page showed £, × your rate when it showed $ (or didn't say), nothing suggested for any other currency
   const gbpOf = (n, cur) => (n == null ? '' : cur === 'GBP' ? Number(n).toFixed(2) : !cur || cur === 'USD' ? (Math.round(n * rate() * 100) / 100).toFixed(2) : '');
-  const pageText = (r) => (r.priceUsd == null ? '' : r.currency === 'GBP' ? `£${r.priceUsd.toFixed(2)}` : !r.currency || r.currency === 'USD' ? `$${r.priceUsd.toFixed(2)}` : `${r.priceUsd.toFixed(2)} ${esc(r.currency)}`);
+  const pageText = (n, cur) => (n == null ? '' : cur === 'GBP' ? `£${n.toFixed(2)}` : !cur || cur === 'USD' ? `$${n.toFixed(2)}` : `${n.toFixed(2)} ${esc(cur)}`);
   const READNOTE = { ok: '', partial: 'Price not certain — check it against the page.', failed: "Couldn't read this page — fill in the name and price from the link." };
+  const lrState = new Map();                                                       // per request: what you've chosen / typed so far { variantId, title, price, auto }
+  const lrVariantOf = (r, id) => (r.variants || []).find((v) => v.id === id) || null;
+  const lrGuess = (r) => {                                                          // the variant the link named, else the one the person's note points at ("100" → "100 Sleeves"), else none
+    if (r.variantId && lrVariantOf(r, r.variantId)) return r.variantId;
+    const nums = String(r.note || '').match(/\d+/g) || []; if (!nums.length) return '';
+    const hit = (r.variants || []).filter((v) => nums.some((n) => new RegExp(`(^|\\D)${n}(\\D|$)`).test(v.title)));
+    return hit.length === 1 ? hit[0].id : '';
+  };
+  const lrSuggest = (r, st) => { const v = lrVariantOf(r, st.variantId); return gbpOf(v ? v.price : (r.variants?.length ? null : r.priceUsd), r.currency); };
+  const lrName = (r, st) => { const v = lrVariantOf(r, st.variantId); return [r.title, v ? v.title : r.variant].filter(Boolean).join(' — '); };
+  const lrInit = (r) => { if (lrState.has(r.id)) return lrState.get(r.id); const st = { variantId: lrGuess(r), auto: true }; st.title = lrName(r, st); st.price = lrSuggest(r, st); lrState.set(r.id, st); return st; };
+  const lrExisting = (r, st) => (r.variants?.length ? (st.variantId ? r.productItems.find((i) => i.variantId === st.variantId) : null) : r.existing) || null;
+  const keyOf = (r) => `${r.orderId}|${r.productKey || r.url}`;
+  // "Total: 350 sleeves" when every chosen variant starts with a number and the same word ("50 Sleeves (1 Pack)")
+  function lrTotals(rows) {
+    const by = new Map(); let unchosen = 0, units = 0, noun = null, ok = true;
+    for (const r of rows) {
+      const st = lrInit(r), v = lrVariantOf(r, st.variantId), label = v ? v.title : r.variants?.length ? null : (r.variant || 'as linked');
+      if (label === null) { unchosen += r.qty; continue; }
+      by.set(label, (by.get(label) || 0) + r.qty);
+      const m = /^\s*(\d+)\s+([A-Za-z]+)/.exec(label);
+      if (!m || (noun && noun !== m[2].toLowerCase())) ok = false; else { noun = m[2].toLowerCase(); units += Number(m[1]) * r.qty; }
+    }
+    const lines = [...by].map(([l, n]) => `${esc(l)} × ${n}`);
+    if (unchosen) lines.push(`<strong>variant not chosen yet × ${unchosen}</strong>`);
+    return { lines, partial: !!unchosen, total: ok && noun && by.size ? `${units.toLocaleString('en-GB')} ${noun}` : null };
+  }
+  function lrRow(r) {
+    const st = lrInit(r), ex = lrExisting(r, st), locked = !!ex;
+    return `<div class="itemrow" data-link-req="${r.id}" style="align-items:flex-start"><div class="grow">
+        <strong>@${esc(r.handle)}</strong> × <span data-lr-qtytext>${r.qty}</span> <span class="sub">· asked ${asked(r.requestedAt)}${r.note ? ` · their note: <span data-link-note>“${esc(r.note)}”</span>` : ''}${r.blocked ? ' · <span data-link-warn>blocked handle</span>' : ''}</span>
+        ${READNOTE[r.readState] && !r.variants?.length ? `<div class="sub" data-link-read>${READNOTE[r.readState]}</div>` : ''}
+        ${r.variants?.length && !r.variantId ? `<div class="sub" data-link-read>The link didn't say which option — ${st.variantId ? 'check this is the right one:' : 'choose one:'}</div>` : ''}
+        ${ex ? `<div class="sub" data-link-existing><strong>Already an item in this order:</strong> “${esc(ex.title)}” at ${money(ex.price)} — approving adds their claim to it.</div>` : ''}
+        <div class="formgrid" style="max-width:760px; margin-top:6px">
+          ${r.variants?.length ? `<div class="span2"><label>Option</label><select data-lr-variant><option value="">— choose —</option>${r.variants.map((v) => `<option value="${esc(v.id)}" ${v.id === st.variantId ? 'selected' : ''}>${esc(v.title)}${v.price != null ? ` — ${pageText(v.price, r.currency)}` : ''}</option>`).join('')}</select></div>` : ''}
+          <div class="span2"><label>Item name</label><input data-lr-title value="${esc(locked ? ex.title : st.title)}" maxlength="160" ${locked ? 'disabled' : ''}></div>
+          <div><label>Price (£) each${!r.variants?.length && r.priceUsd != null ? ` <span class="sub">— page: ${pageText(r.priceUsd, r.currency)}${r.currency && r.currency !== 'USD' && r.currency !== 'GBP' ? ' (not $ or £ — enter it yourself)' : ''}</span>` : ''}</label><input data-lr-price type="number" step="0.01" min="0.01" value="${locked ? ex.price.toFixed(2) : st.price}" ${locked ? 'disabled' : ''}></div>
+          <div><label>How many</label><input data-lr-qty type="number" min="1" max="20" value="${r.qty}"></div>
+          <div class="span2"><label>If you decline: message to them (optional)</label><input data-lr-note maxlength="255" placeholder="e.g. out of stock at the shop"></div></div></div>
+        <div class="btn-row" style="margin:0"><button data-act="lr-approve" data-id="${r.id}">Approve</button><button class="secondary" data-act="lr-decline" data-id="${r.id}">Decline</button><button class="sm secondary" data-act="lr-reread" data-id="${r.id}">Read the page again</button></div></div>`;
+  }
+  function lrGroup(rows) {
+    const first = rows[0], t = lrTotals(rows), people = new Set(rows.map((r) => r.handle)).size;
+    return `<div class="card" data-link-group="${esc(keyOf(first))}" style="margin:10px 0; background:var(--surface-2, var(--paper))"><div class="row" style="margin:0"><div><strong data-lr-product>${esc(first.title || first.host)}</strong> <span class="sub">· ${esc(first.orderTitle)} · <a href="${esc(first.productKey || first.url)}" target="_blank" rel="noopener noreferrer">${esc(first.host)} ↗</a></span>
+        <div class="sub" data-lr-summary>${people} ${people === 1 ? 'person' : 'people'}: ${t.lines.join(' · ')}</div>${t.total ? `<div data-lr-total style="font-weight:700; margin-top:2px">You'll need: ${esc(t.total)} ${t.partial ? 'so far — some options not chosen yet' : 'in total'}</div>` : ''}</div>
+        ${rows.length > 1 ? `<button class="sm" data-act="lr-approve-all" data-key="${esc(keyOf(first))}">Approve all ${rows.length}</button>` : ''}</div>
+      ${rows.map(lrRow).join('')}</div>`;
+  }
+  const lrGroups = () => { const m = new Map(); for (const r of linkReqs) { const k = keyOf(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return [...m.values()]; };
   function linkCard() {
     if (!linkReqs.length && !linkDone.length) return '';
     return `<div class="card" id="linkRequests"><h2>Requests by link ${linkReqs.length ? `<span class="pill warn" data-link-count>${linkReqs.length}</span>` : ''}</h2>
-      ${linkReqs.length ? `<div class="row" style="margin:0 0 6px"><p class="sub" style="margin:0">Joiners pasted these. Check each name and set the price in £, then approve — it's added to the order and their claim is made. Nothing is claimed until you do.</p>
+      ${linkReqs.length ? `<div class="row" style="margin:0 0 6px"><p class="sub" style="margin:0">Grouped by product. Choose the option where the link didn't say, check the names and set the price in £, then approve one by one or <strong>Approve all</strong> for a product. Nothing is claimed until you do.</p>
         <div class="btn-row" style="margin:0; align-items:center"><label class="sub" style="margin:0" for="lrRate">$1 = £</label><input id="lrRate" data-lr-rate type="number" step="0.01" min="0.01" value="${rate()}" style="width:90px"><label class="chk" style="margin:0"><input type="checkbox" data-lr-secure checked> Confirm claims when approving</label></div></div>`
         : '<p class="muted">No requests waiting.</p>'}
-      ${linkReqs.map((r) => `<div class="itemrow" data-link-req="${r.id}" data-usd="${r.priceUsd !== null && (!r.currency || r.currency === 'USD') ? r.priceUsd : ''}" style="align-items:flex-start"><div class="grow">
-          <strong>@${esc(r.handle)}</strong> · ${esc(r.orderTitle)} <span class="sub">· <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.host)} ↗</a> · asked ${asked(r.requestedAt)}</span>
-          ${r.blocked ? '<div class="sub" data-link-warn>This handle is blocked.</div>' : ''}
-          ${r.note ? `<div class="sub" data-link-note>Their note: “${esc(r.note)}”</div>` : ''}
-          ${READNOTE[r.readState] ? `<div class="sub" data-link-read>${READNOTE[r.readState]}</div>` : ''}
-          ${r.existing ? `<div class="sub" data-link-existing><strong>Already an item in this order:</strong> “${esc(r.existing.title)}” at ${money(r.existing.price)} — approving adds their claim to it.</div>` : ''}
-          <div class="formgrid" style="max-width:720px; margin-top:6px"><div class="span2"><label>Item name</label><input data-lr-title value="${esc(r.existing ? r.existing.title : [r.title, r.variant].filter(Boolean).join(' — '))}" maxlength="160" ${r.existing ? 'disabled' : ''}></div>
-            <div><label>Price (£) each${r.priceUsd != null ? ` <span class="sub">— page: ${pageText(r)}${r.currency && r.currency !== 'USD' && r.currency !== 'GBP' ? ' (not $ or £ — enter it yourself)' : ''}</span>` : ''}</label><input data-lr-price data-auto="1" type="number" step="0.01" min="0.01" value="${r.existing ? r.existing.price.toFixed(2) : gbpOf(r.priceUsd, r.currency)}" ${r.existing ? 'disabled' : ''}></div>
-            <div><label>How many</label><input data-lr-qty type="number" min="1" max="20" value="${r.qty}"></div>
-            <div class="span2"><label>If you decline: message to them (optional)</label><input data-lr-note maxlength="255" placeholder="e.g. out of stock at the shop"></div></div></div>
-        <div class="btn-row" style="margin:0"><button data-act="lr-approve" data-id="${r.id}">Approve</button><button class="secondary" data-act="lr-decline" data-id="${r.id}">Decline</button><button class="sm secondary" data-act="lr-reread" data-id="${r.id}">Read the page again</button></div></div>`).join('')}
+      ${lrGroups().map(lrGroup).join('')}
       ${linkDone.length ? `<details style="margin-top:10px"><summary>Recently decided (${linkDone.length})</summary>${linkDone.map((r) => `<div class="sub" data-link-done style="margin:6px 0">@${esc(r.handle)} — ${esc(r.title || r.host)} × ${r.qty}: <strong>${esc(r.status)}</strong>${r.decisionNote ? ` — “${esc(r.decisionNote)}”` : ''}</div>`).join('')}</details>` : ''}</div>`;
   }
+  const lrRedrawGroup = (key) => { const el = [...root.querySelectorAll('[data-link-group]')].find((g) => g.dataset.linkGroup === key); const rows = linkReqs.filter((r) => keyOf(r) === key); if (el && rows.length) el.outerHTML = lrGroup(rows); };
+  // what a row would send, or why it can't be sent
+  function lrPayload(row) {
+    const id = Number(row.dataset.linkReq), r = linkReqs.find((x) => x.id === id), st = lrInit(r), ex = lrExisting(r, st);
+    const title = $('[data-lr-title]', row).value.trim(), price = Number($('[data-lr-price]', row).value), qty = Number($('[data-lr-qty]', row).value);
+    const who = `@${r.handle}`;
+    if (r.variants?.length && !st.variantId) return { problem: `${who}: choose which option they want.` };
+    if (!ex && !title) return { problem: `${who}: give the item a name.` };
+    if (!ex && !(price >= 0.01)) return { problem: `${who}: enter the price in £.` };
+    if (!(qty >= 1 && qty <= 20)) return { problem: `${who}: how many must be between 1 and 20.` };
+    return { id, r, body: { ...(ex ? {} : { title, price }), qty, ...(st.variantId ? { variantId: st.variantId } : {}) } };
+  }
   async function linkAction(b) {
+    const act = b.dataset.act;
+    if (act === 'lr-approve-all') {
+      const key = b.dataset.key, rows = [...root.querySelectorAll('[data-link-req]')].filter((row) => keyOf(linkReqs.find((x) => x.id === Number(row.dataset.linkReq))) === key);
+      const plan = rows.map(lrPayload), bad = plan.find((x) => x.problem); if (bad) return GOM.toast(bad.problem, true);
+      const secure = $('[data-lr-secure]', root)?.checked !== false; let done = 0, claims = 0;
+      for (const x of plan) {
+        const res = await api('POST', `/api/admin/link-requests/${x.id}/approve`, { ...x.body, secure });
+        if (!res.ok) { await render(root); GOM.refreshBadges(); return GOM.toast(`Approved ${done} of ${plan.length} — stopped at @${x.r.handle}: ${errText(res)}`, true); }
+        done += 1; claims += res.json.claimIds.length;
+      }
+      await render(root); GOM.refreshBadges(); return GOM.toast(`Approved all ${done} — ${claims} claim${claims === 1 ? '' : 's'}${secure ? ' (confirmed)' : ' (left as requests)'}.`);
+    }
     const id = Number(b.dataset.id), row = b.closest('[data-link-req]'), r = linkReqs.find((x) => x.id === id);
-    if (b.dataset.act === 'lr-reread') {
-      b.disabled = true; const res = await api('POST', `/api/admin/link-requests/${id}/reread`, {}); await render(root);
+    if (act === 'lr-reread') {
+      b.disabled = true; lrState.delete(id); const res = await api('POST', `/api/admin/link-requests/${id}/reread`, {}); await render(root);
       return GOM.toast(res.ok ? (res.json.state === 'failed' ? "Still couldn't read that page." : 'Read again.') : errText(res), !res.ok || res.json?.state === 'failed');
     }
-    if (b.dataset.act === 'lr-decline') {
+    if (act === 'lr-decline') {
       const note = $('[data-lr-note]', row).value.trim();
       if (!(await GOM.confirm(`Decline @${r.handle}'s request for ${r.title || r.host}?${note ? '\n\nThey will see your message.' : ''}`, { ok: 'Decline it', cancel: 'Not yet' }))) return;
       const res = await api('POST', `/api/admin/link-requests/${id}/decline`, note ? { note } : {});
       await render(root); GOM.refreshBadges(); return GOM.toast(res.ok ? 'Declined.' : errText(res), !res.ok);
     }
-    const title = $('[data-lr-title]', row).value.trim(), price = Number($('[data-lr-price]', row).value), qty = Number($('[data-lr-qty]', row).value);
-    if (!r.existing && !title) return GOM.toast('Give the item a name.', true);
-    if (!r.existing && !(price >= 0.01)) return GOM.toast('Enter the price in £.', true);
-    if (!(qty >= 1 && qty <= 20)) return GOM.toast('How many: between 1 and 20.', true);
+    const x = lrPayload(row); if (x.problem) return GOM.toast(x.problem.replace(/^@\S+: /, '').replace(/^./, (c) => c.toUpperCase()), true);
     const secure = $('[data-lr-secure]', root)?.checked !== false;
-    const res = await api('POST', `/api/admin/link-requests/${id}/approve`, { ...(r.existing ? {} : { title, price }), qty, secure });
+    const res = await api('POST', `/api/admin/link-requests/${id}/approve`, { ...x.body, secure });
     await render(root); GOM.refreshBadges();
     GOM.toast(res.ok ? `Approved — ${res.json.claimIds.length} claim${res.json.claimIds.length === 1 ? '' : 's'} for @${r.handle}${res.json.confirmed ? ' (confirmed)' : ' (left as requests)'}.` : errText(res), !res.ok);
   }
@@ -535,7 +597,7 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     if (b.dataset.act === 'cancel-approve' || b.dataset.act === 'cancel-decline') return cancelAction(b);
-    if (b.dataset.act === 'lr-approve' || b.dataset.act === 'lr-decline' || b.dataset.act === 'lr-reread') return linkAction(b);
+    if (['lr-approve', 'lr-approve-all', 'lr-decline', 'lr-reread'].includes(b.dataset.act)) return linkAction(b);
     const id = Number(b.dataset.id);
     const claim = claims.find((c) => c.id === id);
     switch (b.dataset.act) {
@@ -720,6 +782,14 @@
   }
 
   async function onChange(e) {
+    if (e.target.matches?.('[data-lr-variant]')) {                                  // she chose the option: name and price follow it (unless she typed them), and the group's totals update
+      const row = e.target.closest('[data-link-req]'), r = linkReqs.find((x) => x.id === Number(row.dataset.linkReq)), st = lrInit(r), oldName = lrName(r, st);
+      st.variantId = e.target.value;
+      if (st.title === oldName) st.title = lrName(r, st);
+      if (st.auto) st.price = lrSuggest(r, st);
+      else { const mate = linkReqs.find((x) => x.id !== r.id && keyOf(x) === keyOf(r) && lrInit(x).variantId === st.variantId && !lrInit(x).auto && !lrExisting(x, lrInit(x))); if (mate) st.price = lrInit(mate).price; }
+      return lrRedrawGroup(keyOf(r));
+    }
     const t = e.target;
     if (t.id === 'storageDate' && storageState) { storageState.date = t.value; storageState.error = ''; return; }
     if (t.closest?.('[data-form="fix"]')) { readFix(t); if (['orderId', 'itemId', 'pricing', 'member'].includes(t.name)) draw(); return; }          // a different size can change the price question, so the panel redraws
@@ -751,10 +821,19 @@
     if (e.target.matches?.('[data-lr-rate]')) {                                       // a new rate refreshes every price you haven't typed yourself
       const v = Number(e.target.value); if (!(v > 0)) return;
       try { localStorage.setItem('gom.usdgbp', String(v)); } catch { /* fine */ }
-      $$('[data-link-req]', root).forEach((row) => { const f = $('[data-lr-price]', row); if (f && !f.disabled && f.dataset.auto === '1' && row.dataset.usd) f.value = (Math.round(Number(row.dataset.usd) * v * 100) / 100).toFixed(2); });
+      $$('[data-link-req]', root).forEach((row) => { const r = linkReqs.find((x) => x.id === Number(row.dataset.linkReq)), st = r && lrState.get(r.id), f = $('[data-lr-price]', row); if (st && st.auto && f && !f.disabled) { st.price = lrSuggest(r, st); f.value = st.price; } });
       return;
     }
-    if (e.target.matches?.('[data-lr-price]')) { e.target.dataset.auto = '0'; return; }
+    if (e.target.matches?.('[data-lr-price], [data-lr-title]')) {                    // what you type is kept; a price you type goes to the others in the group on the same option
+      const row = e.target.closest('[data-link-req]'), r = linkReqs.find((x) => x.id === Number(row.dataset.linkReq)), st = lrInit(r);
+      if (e.target.matches('[data-lr-title]')) { st.title = e.target.value; return; }
+      st.price = e.target.value; st.auto = false;
+      for (const other of linkReqs.filter((x) => x.id !== r.id && keyOf(x) === keyOf(r))) {
+        const os = lrInit(other); if (os.variantId !== st.variantId || lrExisting(other, os)) continue;
+        os.price = st.price; os.auto = false; const f = $(`[data-link-req="${other.id}"] [data-lr-price]`, root); if (f) f.value = st.price;
+      }
+      return;
+    }
     if (e.target.matches?.('[data-keep]')) {                                          // what they'd get back, as you type the fee
       const row = e.target.closest('[data-cancel-req]'), paid = Number(row.dataset.paid), keep = Number(e.target.value || 0), box = $('[data-keep-preview]', row);
       box.textContent = Number.isNaN(keep) || keep < 0 ? 'Enter a fee of £0 or more.' : keep > paid + 0.004 ? `They have only paid ${money(paid)}.` : `They'd get ${money(Math.round((paid - keep) * 100) / 100)} back as credit${keep > 0 ? `; you keep ${money(keep)}` : ''}.`;

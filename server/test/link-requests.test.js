@@ -59,10 +59,10 @@ test('READING A PAGE: a Shopify-style product (the .js data, with the chosen var
   };
   const getText = async (u) => { const k = u.split('?')[0]; if (!(k in pages)) throw new Error('The page answered 404'); return pages[k]; };
   const read = (url) => readProduct(url, { getText });
-  assert.deepEqual(await read('https://shop.example/products/pages-9?variant=11'), { title: 'Binder pages & more', variant: 'Pink / 10 pack', price: 7.5, currency: 'USD', state: 'ok' });
+  assert.deepEqual(await read('https://shop.example/products/pages-9?variant=11'), { title: 'Binder pages & more', variant: 'Pink / 10 pack', variantId: '11', variants: [{ id: '11', title: 'Pink / 10 pack', price: 7.5 }, { id: '12', title: 'Blue / 10 pack', price: 7.99 }], price: 7.5, currency: 'USD', state: 'ok' });
   const noVariant = await read('https://shop.example/products/pages-9');
   assert.deepEqual([noVariant.state, noVariant.variant, noVariant.price], ['partial', null, 7.5], 'no variant chosen in the link: the cheapest price, marked as not certain');
-  assert.deepEqual(await read('https://shop.example/products/one'), { title: 'Toploader 20pk', variant: null, price: 3.99, currency: 'USD', state: 'ok' });
+  assert.deepEqual(await read('https://shop.example/products/one'), { title: 'Toploader 20pk', variant: null, variantId: '1', variants: [], price: 3.99, currency: 'USD', state: 'ok' });
   assert.deepEqual([(await read('https://plain.example/item')).title, (await read('https://plain.example/item')).price, (await read('https://plain.example/item')).state], ['Sleeve set', 12.5, 'ok']);
   const multi = await read('https://multi.example/item'); assert.deepEqual([multi.price, multi.state], [20, 'partial'], 'several prices on the page: the lowest, marked as not certain');
   const og = await read('https://og.example/item'); assert.deepEqual([og.title, og.price, og.state], ['Nice thing', 5, 'partial'], 'a price from meta tags alone could be another variant\'s: marked as not certain');
@@ -168,4 +168,29 @@ test('THE SETTING: an order only takes links when it is switched on, and it show
   assert.equal((await api('PATCH', `/api/admin/orders/${shopOrder}`, { acceptsLinks: false })).status, 200);
   assert.equal((await ask(fresh(), U1)).status, 404, 'switched off: no more requests');
   await api('PATCH', `/api/admin/orders/${shopOrder}`, { acceptsLinks: true });
+});
+
+const SL = 'https://shop.example/products/holo-sleeve';
+const SLV = [{ id: '1', title: '50 Sleeves (1 Pack)', price: 6.99 }, { id: '2', title: '100 Sleeves (2 Packs)', price: 12.99 }];
+test('VARIANTS: a link that names no variant keeps the product\'s variants for the GOM to choose from; each variant is its own item, remembered by product + variant however the link was typed', async () => {
+  const was = app.locals.readProduct;
+  app.locals.readProduct = async (u) => (u.startsWith(SL) ? { title: 'Holo sleeve', variant: null, variantId: u.includes('variant=2') ? '2' : null, variants: SLV, price: u.includes('variant=2') ? 12.99 : 6.99, currency: 'USD', state: u.includes('variant=') ? 'ok' : 'partial' } : was(u));
+  const a = fresh(), b = fresh(), c = fresh();
+  assert.equal(parseLinkLines('https://shop.example/collections/new/products/holo-sleeve?variant=2').map((x) => x.url)[0], 'https://shop.example/products/holo-sleeve?variant=2', 'a collection page path is the same product');
+  await ask(a, `${SL} 100`); await ask(b, `${SL}?variant=2 x2`); await ask(c, `https://shop.example/collections/new/products/holo-sleeve x3`);
+  const mine = (h) => queue().then((q) => q.find((x) => x.handle === h));
+  const ra = await mine(a), rb = await mine(b), rc = await mine(c);
+  assert.deepEqual([ra.variantId, ra.variants.map((v) => v.id), ra.productKey], [null, ['1', '2'], SL]); assert.equal(rb.variantId, '2'); assert.equal(rc.productKey, SL, 'all three are the same product');
+  const first = await api('POST', `/api/admin/link-requests/${ra.id}/approve`, { title: 'Holo sleeve — 100 Sleeves (2 Packs)', price: 10.4, variantId: '2' });   // she chose the variant the link didn't name
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  const [src] = await app.q('SELECT source_url FROM items WHERE id = ?', [first.json.itemId]); assert.equal(src.source_url, `${SL}?variant=2`, 'remembered as product + variant');
+  const rb2 = await mine(b); assert.equal(rb2.existing?.id, first.json.itemId, 'the one who named variant 2 in the link joins it'); assert.deepEqual(rb2.productItems.map((i) => i.variantId), ['2']);
+  const rc2 = await mine(c); assert.equal(rc2.existing, null, 'no variant chosen yet: nothing to join'); assert.equal(rc2.productItems.length, 1, 'but the product already has an item, shown to her');
+  const joined = await api('POST', `/api/admin/link-requests/${rb.id}/approve`, { price: 99 }); assert.equal(joined.json.itemId, first.json.itemId);
+  const other = await api('POST', `/api/admin/link-requests/${rc.id}/approve`, { title: 'Holo sleeve — 50 Sleeves (1 Pack)', price: 5.6, variantId: '1' });
+  assert.notEqual(other.json.itemId, first.json.itemId, 'a different variant is a different item'); assert.equal((await app.q('SELECT source_url FROM items WHERE id = ?', [other.json.itemId]))[0].source_url, `${SL}?variant=1`);
+  const again = fresh(); await ask(again, `${SL} 50`); const r4 = await mine(again);
+  const to2 = await api('POST', `/api/admin/link-requests/${r4.id}/approve`, { variantId: '2', price: 1 }); assert.equal(to2.json.itemId, first.json.itemId, 'a later no-variant request, given variant 2, joins the existing variant-2 item');
+  assert.equal((await api('POST', `/api/admin/link-requests/${(await ask(fresh(), `${SL} 25`, shopOrder), (await queue()).pop()).id}/approve`, { variantId: 'abc', price: 1 })).status, 400, 'a variant id is digits');
+  app.locals.readProduct = was;
 });

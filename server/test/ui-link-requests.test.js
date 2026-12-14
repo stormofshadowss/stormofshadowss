@@ -94,3 +94,30 @@ test('A PAGE PRICE IN £ IS USED AS IT IS (no $ rate applied); another currency 
   assert.match(p.text(row(1)), /page: 9\.00 EUR \(not \$ or £/); assert.equal(p.q('[data-lr-price]', row(1)).value, '');
   p.close(); app.locals.readProduct = was;
 });
+
+test('GROUPED BY PRODUCT: everyone who asked for the same product sits in one card with each option counted and a total ("350 sleeves"); the option is chosen where the link didn\'t say; a price typed for an option goes to the others on it; Approve all does the lot', async () => {
+  const SLP = 'https://shop.example/products/holo-sleeve', V = [{ id: '1', title: '50 Sleeves (1 Pack)', price: 6.99 }, { id: '2', title: '100 Sleeves (2 Packs)', price: 12.99 }];
+  const o2 = (await app.api('POST', '/api/admin/orders', { groupId: w.group, title: 'Grouped shop', acceptsLinks: true }, admin)).json.id;
+  const was = app.locals.readProduct;
+  app.locals.readProduct = async (u) => (u.startsWith(SLP) ? { title: 'Holo sleeve', variant: null, variantId: /variant=(\d)/.exec(u)?.[1] || null, variants: V, price: u.includes('variant=2') ? 12.99 : 6.99, currency: 'USD', state: u.includes('variant=') ? 'ok' : 'partial' } : was(u));
+  const [A, B, C, D] = [handle(), handle(), handle(), handle()], ask1 = (h, t) => app.api('POST', '/api/link-requests', { handle: h, orderId: o2, text: t });
+  await ask1(A, `${SLP}?variant=1`); await ask1(B, `${SLP}?variant=2 x2`); await ask1(C, `${SLP} 100`); await ask1(D, SLP);
+  const p = await claimsTab(); const groups = () => p.qa('[data-link-group]').filter((g) => p.text(g).includes('Grouped shop'));
+  assert.equal(groups().length, 1, 'one card for the one product'); const g = () => groups()[0]; const row = (h) => p.qa('[data-link-req]', g()).find((r) => p.text(r).includes(`@${h}`));
+  assert.equal(p.qa('[data-link-req]', g()).length, 4); assert.match(p.text(p.q('[data-lr-product]', g())), /Holo sleeve/);
+  assert.match(p.text(p.q('[data-lr-summary]', g())), /4 people.*50 Sleeves \(1 Pack\) × 1.*100 Sleeves \(2 Packs\) × 3.*variant not chosen yet × 1/);
+  assert.match(p.text(p.q('[data-lr-total]', g())), /350 sleeves so far — some options not chosen yet/, '50 + 3 × 100 = 350 for the options chosen; the unchosen one is not guessed');
+  assert.equal(p.q('[data-lr-variant]', row(C)).value, '2', 'their note "100" pointed at the 100-sleeve option'); assert.equal(p.q('[data-lr-variant]', row(D)).value, '', 'nothing to go on: she chooses');
+  await p.click(p.q('[data-act="lr-approve-all"]', g())); assert.match(toast(p), new RegExp(`@${D}: choose which option`)); assert.equal((await app.q('SELECT COUNT(*) AS n FROM items WHERE order_id = ?', [o2]))[0].n, 0, 'nothing was made');
+  await p.choose(p.q('[data-lr-variant]', row(D)), '1');
+  assert.match(p.text(p.q('[data-lr-total]', g())), /400 sleeves in total/); assert.equal(p.q('[data-lr-price]', row(D)).value, '5.59'); assert.equal(p.q('[data-lr-title]', row(D)).value, 'Holo sleeve — 50 Sleeves (1 Pack)');
+  assert.equal(p.q('[data-lr-price]', row(B)).value, '10.39');
+  await p.type(p.q('[data-lr-price]', row(A)), '5.00'); assert.equal(p.q('[data-lr-price]', row(D)).value, '5.00', 'typed for one option, applied to the others on it'); assert.equal(p.q('[data-lr-price]', row(B)).value, '10.39', 'the other option is untouched');
+  await p.choose(p.q('[data-lr-variant]', row(C)), '2'); assert.equal(p.q('[data-lr-price]', row(D)).value, '5.00', 'still there after the card is redrawn');
+  await p.click(p.q('[data-act="lr-approve-all"]', g())); await sleep(500); await p.settle();
+  assert.match(toast(p), /Approved all 4 — 5 claims \(confirmed\)/); assert.equal(groups().length, 0, 'the card is gone');
+  const items = (await app.api('GET', '/api/admin/orders', undefined, admin)).json.orders.find((o) => o.id === o2).items;
+  assert.deepEqual(items.map((i) => [i.title, i.price]).sort(), [['Holo sleeve — 100 Sleeves (2 Packs)', 10.39], ['Holo sleeve — 50 Sleeves (1 Pack)', 5]], 'one item per option, at the prices set');
+  for (const [h, n] of [[A, 1], [B, 2], [C, 1], [D, 1]]) assert.equal((await api('GET', `/api/admin/claims?handle=${h}`)).json.claims.length, n);
+  assert.deepEqual(p.errors, []); p.close(); app.locals.readProduct = was;
+});

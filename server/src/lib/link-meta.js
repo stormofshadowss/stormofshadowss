@@ -81,7 +81,8 @@ function fromShopify(json, variantId) {
   const vname = chosen && chosen.title && chosen.title !== 'Default Title' ? decode(chosen.title) : null;
   const prices = vs.map((v) => Number(v.price)).filter((p) => p > 0);
   const cents = chosen ? Number(chosen.price) : (prices.length ? Math.min(...prices) : NaN);
-  return { title: decode(json.title), variant: vname, price: Number.isFinite(cents) && cents > 0 ? Math.round(cents) / 100 : null, currency: 'USD', complete: !!chosen, many: vs.length };
+  const variants = vs.length > 1 ? vs.slice(0, 100).map((v) => ({ id: String(v.id), title: decode(v.title).slice(0, 120), price: Number(v.price) > 0 ? Math.round(Number(v.price)) / 100 : null })) : [];
+  return { title: decode(json.title), variant: vname, variantId: chosen ? String(chosen.id) : null, variants, price: Number.isFinite(cents) && cents > 0 ? Math.round(cents) / 100 : null, currency: 'USD', complete: !!chosen, many: vs.length };
 }
 
 function fromHtml(html) {
@@ -125,6 +126,6 @@ export async function readProduct(url, deps = {}) {
     if (!got) got = fromHtml(await get(url, deps));
     if (!got || !got.title) return { title: got?.title || null, variant: null, price: got?.price ?? null, currency: got?.currency ?? null, state: 'failed', error: "Couldn't read this page" };
     const title = got.title.slice(0, 255), variant = got.variant ? got.variant.slice(0, 255) : null;
-    return { title, variant, price: got.price, currency: got.currency, state: got.price && (got.complete || got.many <= 1) ? 'ok' : 'partial' };
+    return { title, variant, variantId: got.variantId || null, variants: got.variants || [], price: got.price, currency: got.currency, state: got.price && (got.complete || got.many <= 1) ? 'ok' : 'partial' };
   } catch (e) { return { title: null, variant: null, price: null, currency: null, state: 'failed', error: e.code === 'EBLOCKED' ? 'That address is not allowed' : String(e.message || e).slice(0, 120) }; }
 }

@@ -7,7 +7,7 @@ import { bad, conflict, notFound } from '../errors.js';
 import { normalizeHandle, isValidHandle } from '../lib/handles.js';
 import { ensureDevice, grantProof } from '../lib/device.js';
 import { closedReason } from '../lib/closing.js';
-import { parseLinkLines, normalizeUrl } from '../lib/link-lines.js';
+import { parseLinkLines, productKeyOf, variantOf } from '../lib/link-lines.js';
 import { readProduct } from '../lib/link-meta.js';
 import { lockJoiner } from '../lib/ledger.js';
 import { placeItemLine, lockLineItems } from '../lib/claim-create.js';
@@ -16,7 +16,7 @@ import { HttpError } from '../errors.js';
 
 const MAX_OPEN = 100;                                                                   // most waiting requests one person can have on one order
 const money = z.number().min(0.01).max(100000).refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'At most 2 decimal places');
-const SELECT = `r.id, r.order_id AS orderId, go.title AS orderTitle, r.url, r.host, r.qty, r.note, r.title, r.variant, r.price_usd AS priceUsd, r.currency, r.read_state AS readState,
+const SELECT = `r.id, r.order_id AS orderId, go.title AS orderTitle, r.url, r.host, r.qty, r.note, r.title, r.variant, r.price_usd AS priceUsd, r.currency, r.read_state AS readState, r.product_key AS productKey, r.variant_id AS variantId, r.variants,
   r.status, r.item_id AS itemId, r.decision_note AS decisionNote, r.requested_at AS requestedAt, r.decided_at AS decidedAt, j.instagram_handle AS handle, j.is_blocked AS blocked`;
 const out = (r) => ({ ...r, priceUsd: r.priceUsd === null || r.priceUsd === undefined ? null : Number(r.priceUsd), ...(r.blocked !== undefined ? { blocked: !!r.blocked } : {}) });
 
@@ -37,7 +37,7 @@ export function linkRequestRoutes(app, { pool, cfg }) {
     }));
     return results;
   }
-  const cols = (m) => [m.title || null, m.variant || null, m.price ?? null, m.currency || null, m.state || 'failed'];
+  const cols = (m) => [m.title || null, m.variant || null, m.price ?? null, m.currency || null, m.state || 'failed', m.variantId || null, m.variants?.length ? JSON.stringify(m.variants) : null];
 
   // ── the joiner ──
   app.post('/api/link-requests', limiter, wrap(async (req, res) => {
@@ -64,8 +64,8 @@ export function linkRequestRoutes(app, { pool, cfg }) {
       const made = [];
       for (const l of fresh) {
         const m = metas.get(l.url) || { state: 'failed' };
-        const [r] = await conn.query('INSERT INTO item_link_requests (order_id, joiner_id, url, host, qty, note, title, variant, price_usd, currency, read_state) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-          [o.id, row.id, l.url, l.host, l.qty, l.note, ...cols(m)]);
+        const [r] = await conn.query('INSERT INTO item_link_requests (order_id, joiner_id, url, host, qty, note, product_key, title, variant, price_usd, currency, read_state, variant_id, variants) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          [o.id, row.id, l.url, l.host, l.qty, l.note, productKeyOf(l.url), ...cols(m)]);
         made.push({ id: r.insertId, url: l.url, host: l.host, qty: l.qty, note: l.note, title: m.title || null, variant: m.variant || null, readState: m.state || 'failed' });
       }
       return { made, skipped: lines.length - fresh.length };
@@ -78,7 +78,7 @@ export function linkRequestRoutes(app, { pool, cfg }) {
     const orderId = Number(req.query.order) || null;
     const [rows] = await pool.query(`SELECT ${SELECT} FROM item_link_requests r JOIN joiners j ON j.id = r.joiner_id JOIN group_orders go ON go.id = r.order_id
       WHERE j.account_id = ? AND j.account_deleted_at IS NULL ${orderId ? 'AND r.order_id = ?' : ''} AND (r.status = 'pending' OR r.decided_at > NOW() - INTERVAL 30 DAY) AND r.status <> 'withdrawn' ORDER BY r.id DESC LIMIT 200`, orderId ? [req.account.id, orderId] : [req.account.id]);
-    res.json({ requests: rows.map(out).map(({ blocked, priceUsd, currency, itemId, ...r }) => r) });          // a joiner never sees the page's price: the £ price is the GOM's
+    res.json({ requests: rows.map(out).map(({ blocked, priceUsd, currency, itemId, productKey, variantId, variants, ...r }) => r) });          // a joiner never sees the page's price: the £ price is the GOM's
   }));
   app.delete('/api/my/link-requests/:id', requireLogin, wrap(async (req, res) => {
     const [r] = await pool.query("UPDATE item_link_requests r JOIN joiners j ON j.id = r.joiner_id SET r.status = 'withdrawn', r.decided_at = NOW(3) WHERE r.id = ? AND j.account_id = ? AND r.status = 'pending'", [Number(req.params.id), req.account.id]);
@@ -91,9 +91,13 @@ export function linkRequestRoutes(app, { pool, cfg }) {
     const decided = req.query.status === 'decided';
     const [rows] = await pool.query(`SELECT ${SELECT} FROM item_link_requests r JOIN joiners j ON j.id = r.joiner_id JOIN group_orders go ON go.id = r.order_id
       WHERE ${decided ? "r.status IN ('approved','declined')" : "r.status = 'pending'"} ORDER BY ${decided ? 'r.decided_at DESC, r.id DESC LIMIT 30' : 'go.id, r.id'}`);
-    // an item of that order already made from the same link: approving joins it instead of adding another
-    const same = rows.length ? (await pool.query("SELECT id, order_id, title, price, source_url FROM items WHERE source_url IN (?) AND cancelled_at IS NULL", [rows.map((r) => r.url)]))[0] : [];
-    res.json({ requests: rows.map((r) => ({ ...out(r), existing: (() => { const i = same.find((x) => x.order_id === r.orderId && x.source_url === r.url); return i ? { id: i.id, title: i.title, price: Number(i.price) } : null; })() })) });
+    // items of that order already made from the same product (each variant is its own item, remembered by its link): approving joins one instead of adding another
+    const made = rows.length ? (await pool.query("SELECT id, order_id, title, price, source_url FROM items WHERE source_url IS NOT NULL AND cancelled_at IS NULL AND order_id IN (?)", [[...new Set(rows.map((r) => r.orderId))]]))[0] : [];
+    res.json({ requests: rows.map((r) => {
+      let variants = []; try { variants = r.variants ? JSON.parse(r.variants) : []; } catch { /* unreadable: no list */ }
+      const productItems = made.filter((i) => i.order_id === r.orderId && productKeyOf(i.source_url) === (r.productKey || productKeyOf(r.url))).map((i) => ({ id: i.id, title: i.title, price: Number(i.price), variantId: variantOf(i.source_url) }));
+      return { ...out(r), variants, productItems, existing: productItems.find((i) => ((r.variantId || variantOf(r.url)) ? i.variantId === (r.variantId || variantOf(r.url)) : !i.variantId)) || null, variantId: r.variantId || variantOf(r.url) };
+    }) });
   }));
 
   // fix what was read (or fill it in, when the page couldn't be read)
@@ -113,32 +117,33 @@ export function linkRequestRoutes(app, { pool, cfg }) {
     const [[r]] = await pool.query("SELECT id, url FROM item_link_requests WHERE id = ? AND status = 'pending'", [Number(req.params.id)]);
     if (!r) throw notFound('No such waiting request');
     const m = await read(r.url);
-    await pool.query('UPDATE item_link_requests SET title = ?, variant = ?, price_usd = ?, currency = ?, read_state = ? WHERE id = ?', [...cols(m), r.id]);
+    await pool.query('UPDATE item_link_requests SET title = ?, variant = ?, price_usd = ?, currency = ?, read_state = ?, variant_id = ?, variants = ? WHERE id = ?', [...cols(m), r.id]);
     res.json({ ok: true, state: m.state });
   }));
 
   app.post('/api/admin/link-requests/:id/approve', requireAdmin, wrap(async (req, res) => {
-    const b = z.object({ title: z.string().trim().max(160).optional(), price: money.optional(), qty: z.number().int().min(1).max(20).optional(), itemId: z.number().int().positive().optional(), secure: z.boolean().optional() }).parse(req.body || {});
+    const b = z.object({ title: z.string().trim().max(160).optional(), price: money.optional(), qty: z.number().int().min(1).max(20).optional(), itemId: z.number().int().positive().optional(), variantId: z.string().regex(/^\d{1,40}$/).optional(), secure: z.boolean().optional() }).parse(req.body || {});
     const id = Number(req.params.id);
     const done = await withTx(pool, async (conn) => {
       const [[r]] = await conn.query('SELECT * FROM item_link_requests WHERE id = ? FOR UPDATE', [id]);
       if (!r || r.status !== 'pending') throw notFound('No such waiting request');
       const [[o]] = await conn.query('SELECT id, title, cancelled_at, archived_at FROM group_orders WHERE id = ?', [r.order_id]);
       if (!o || o.cancelled_at || o.archived_at) throw conflict(`“${o?.title || 'That order'}” is cancelled or archived, so nothing can be added to it.`, 'bad_target');
+      const vid = b.variantId || r.variant_id || variantOf(r.url) || null, link = vid ? `${r.product_key || productKeyOf(r.url)}?variant=${vid}` : r.url;          // an item is remembered by product + variant, however the link was typed
       let itemId = b.itemId || null;
       if (itemId) {
         const [[it]] = await conn.query('SELECT id, item_type FROM items WHERE id = ? AND order_id = ? AND cancelled_at IS NULL', [itemId, r.order_id]);
         if (!it) throw bad("That item isn't in this order.", 'bad_item');
         if (it.item_type !== 'normal') throw bad('Pick a plain item (not a set, member or size item).', 'bad_item');
       } else {
-        const [[same]] = await conn.query('SELECT id FROM items WHERE order_id = ? AND source_url = ? AND cancelled_at IS NULL ORDER BY id LIMIT 1', [r.order_id, r.url]);
+        const [[same]] = await conn.query('SELECT id FROM items WHERE order_id = ? AND source_url = ? AND cancelled_at IS NULL ORDER BY id LIMIT 1', [r.order_id, link]);
         itemId = same?.id || null;
       }
       if (!itemId) {
         if (!b.title) throw bad('Give the item a name.', 'title_required');
         if (b.price === undefined) throw bad('Enter the price in £.', 'price_required');
         const [[mx]] = await conn.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM items WHERE order_id = ?', [r.order_id]);
-        itemId = (await conn.query("INSERT INTO items (order_id, item_type, title, price, size_bucket, sort_order, source_url) VALUES (?, 'normal', ?, ?, 'S', ?, ?)", [r.order_id, b.title, b.price, mx.n, r.url]))[0].insertId;
+        itemId = (await conn.query("INSERT INTO items (order_id, item_type, title, price, size_bucket, sort_order, source_url) VALUES (?, 'normal', ?, ?, 'S', ?, ?)", [r.order_id, b.title, b.price, mx.n, link]))[0].insertId;
         await audit(conn, req.account.id, 'item.create', 'item', itemId, { fromLink: r.host });
       }
       await lockLineItems(conn, [{ itemId }]);

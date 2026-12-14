@@ -13,6 +13,7 @@ export function normalizeUrl(raw) {
   let u; try { u = new URL(raw); } catch { return null; }
   if (!/^https?:$/.test(u.protocol) || !u.hostname || u.username || u.password) return null;
   u.hash = '';
+  u.pathname = u.pathname.replace(/^\/collections\/[^/]+(\/products\/)/i, '$1');            // the same product reached through a collection page
   for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k)) u.searchParams.delete(k);
   u.searchParams.sort();
   let s = u.toString();
@@ -43,3 +44,7 @@ export function parseLinkLines(text) {
   }
   return [...merged.values()];
 }
+
+// The product a link points at: its address without any ?variant=…; and the variant it named, if it named one.
+export const productKeyOf = (url) => String(url).split('?')[0];
+export const variantOf = (url) => { try { const v = new URL(url).searchParams.get('variant'); return /^\d{1,40}$/.test(v || '') ? v : null; } catch { return null; } };
