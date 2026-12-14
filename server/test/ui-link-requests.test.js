@@ -121,3 +121,39 @@ test('GROUPED BY PRODUCT: everyone who asked for the same product sits in one ca
   for (const [h, n] of [[A, 1], [B, 2], [C, 1], [D, 1]]) assert.equal((await api('GET', `/api/admin/claims?handle=${h}`)).json.claims.length, n);
   assert.deepEqual(p.errors, []); p.close(); app.locals.readProduct = was;
 });
+
+test('A LONG SHOP TITLE no longer breaks approval: the suggested name is shortened to fit (the option is kept whole), and a name that is too long is stopped with a clear message', async () => {
+  const LONG = 'https://shop.example/products/long-one', prod = '[For TCG Card] [66x91 mm] Meowcafe Premium Holographic CPP Photocard Sleeve - [Hologram Rainbow] (SR-09) '.repeat(2).trim();
+  const was = app.locals.readProduct, h = handle();
+  app.locals.readProduct = async (u) => (u.startsWith(LONG) ? { title: prod, variant: null, variantId: '9', variants: [{ id: '9', title: '400 Sleeves (8 Packs)', price: 28.99 }, { id: '8', title: '50 Sleeves (1 Pack)', price: 6.99 }], price: 28.99, currency: 'USD', state: 'ok' } : was(u));
+  const o3 = (await app.api('POST', '/api/admin/orders', { groupId: w.group, title: 'Long titles', acceptsLinks: true }, admin)).json.id;
+  await app.api('POST', '/api/link-requests', { handle: h, orderId: o3, text: `${LONG}?variant=9` });
+  const p = await claimsTab(); const row = p.qa('[data-link-req]').find((r) => p.text(r).includes(`@${h}`)); const name = p.q('[data-lr-title]', row).value;
+  assert.ok(prod.length > 160 && name.length <= 160, `the name fits (${name.length})`); assert.ok(name.endsWith('— 400 Sleeves (8 Packs)'), 'the option is kept whole'); assert.ok(name.includes('…'), 'and the product part is what was shortened');
+  await p.type(p.q('[data-lr-title]', row), 'x'.repeat(170)); await p.click(p.q('[data-act="lr-approve"]', row)); assert.match(toast(p), /170 characters — it can be up to 160/);
+  await p.type(p.q('[data-lr-title]', row), name); await p.click(p.q('[data-act="lr-approve"]', row)); await sleep(400); await p.settle();
+  assert.match(toast(p), /Approved — 1 claim/); assert.equal((await app.q('SELECT COUNT(*) AS n FROM items WHERE order_id = ?', [o3]))[0].n, 1);
+  const r2 = await app.api('POST', '/api/admin/link-requests/999999/approve', { title: 'x'.repeat(161), price: 1 }, admin); assert.equal(r2.status, 400); assert.match(r2.json.issues[0].message, /Item names can be up to 160 characters/, 'and the server says it in plain words if one gets through');
+  p.close(); app.locals.readProduct = was;
+});
+
+test('THE LINK IS KEPT: an item made from a request carries its shop link (the exact option), shown in the order\'s items and on the To order list, and in the text copied from it — for the GOM only', async () => {
+  const LK = 'https://shop.example/products/keeps-link', was = app.locals.readProduct, h = handle();
+  app.locals.readProduct = async (u) => (u.startsWith(LK) ? { title: 'Keeps link', variant: 'Pink', variantId: '77', variants: [{ id: '77', title: 'Pink', price: 5 }, { id: '78', title: 'Blue', price: 5 }], price: 5, currency: 'USD', state: 'ok' } : was(u));
+  const o4 = (await app.api('POST', '/api/admin/orders', { groupId: w.group, title: 'Link kept', acceptsLinks: true }, admin)).json.id;
+  await app.api('POST', '/api/link-requests', { handle: h, orderId: o4, text: `${LK}?variant=77&utm_source=ig x2` });
+  const [rq] = (await app.api('GET', '/api/admin/link-requests', undefined, admin)).json.requests.filter((r) => r.handle === h);
+  const ok = await app.api('POST', `/api/admin/link-requests/${rq.id}/approve`, { title: 'Keeps link — Pink', price: 4 }, admin); assert.equal(ok.status, 200);
+  const item = (await app.api('GET', '/api/admin/orders', undefined, admin)).json.orders.find((o) => o.id === o4).items[0];
+  assert.equal(item.sourceUrl, `${LK}?variant=77`, 'the option\'s own link, without the tracking');
+  assert.equal((await app.api('GET', '/api/orders', undefined, null)).json.orders.find((o) => o.id === o4)?.items?.[0]?.sourceUrl, undefined, 'joiners are not shown it');
+  const row = (await app.api('GET', '/api/admin/incoming/to-order', undefined, admin)).json.rows.find((r) => r.itemId === item.id);
+  assert.equal(row?.sourceUrl, `${LK}?variant=77`, 'and it is on the To order list');
+  const p = await gomPage(app, admin); await sleep(100); await p.settle();
+  await p.click(p.q(`[data-act="open-items"][data-id="${o4}"]`)); await sleep(150); await p.settle();
+  const link = p.qa('[data-item-link]').find((a) => a.href === `${LK}?variant=77`); assert.ok(link, 'the order\'s item row has the link'); assert.equal(link.target, '_blank'); assert.match(link.rel, /noopener/);
+  await p.click(p.byText('#tabs button', 'Warehouse')); await sleep(150); await p.settle(); await p.click(p.q('[data-act="wh-view"][data-view="unordered"]')); await sleep(400); await p.settle();
+  const tl = p.qa('[data-to-order-item] [data-item-link]').find((a) => a.href === `${LK}?variant=77`); assert.ok(tl, 'the To order list has the link next to the item');
+  assert.ok(p.qa('[data-act="copy"]').some((b) => (b.dataset.text || '').includes(`${LK}?variant=77`)), 'and the copied list carries it');
+  p.close(); app.locals.readProduct = was;
+});

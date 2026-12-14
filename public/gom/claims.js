@@ -339,7 +339,13 @@
     return hit.length === 1 ? hit[0].id : '';
   };
   const lrSuggest = (r, st) => { const v = lrVariantOf(r, st.variantId); return gbpOf(v ? v.price : (r.variants?.length ? null : r.priceUsd), r.currency); };
-  const lrName = (r, st) => { const v = lrVariantOf(r, st.variantId); return [r.title, v ? v.title : r.variant].filter(Boolean).join(' — '); };
+  // "Product — option", kept within the 160 characters an item name can have (shop titles can be long): it's the product's name that is shortened, never the option
+  const lrName = (r, st) => {
+    const v = lrVariantOf(r, st.variantId), opt = v ? v.title : r.variant || '', prod = r.title || '', full = [prod, opt].filter(Boolean).join(' — ');
+    if (full.length <= 160) return full;
+    const room = 160 - (opt ? opt.length + 3 : 0) - 1;
+    return [room > 10 ? `${prod.slice(0, room).trimEnd()}…` : prod.slice(0, 159), opt].filter(Boolean).join(' — ').slice(0, 160);
+  };
   const lrInit = (r) => { if (lrState.has(r.id)) return lrState.get(r.id); const st = { variantId: lrGuess(r), auto: true }; st.title = lrName(r, st); st.price = lrSuggest(r, st); lrState.set(r.id, st); return st; };
   const lrExisting = (r, st) => (r.variants?.length ? (st.variantId ? r.productItems.find((i) => i.variantId === st.variantId) : null) : r.existing) || null;
   const keyOf = (r) => `${r.orderId}|${r.productKey || r.url}`;
@@ -397,6 +403,7 @@
     const who = `@${r.handle}`;
     if (r.variants?.length && !st.variantId) return { problem: `${who}: choose which option they want.` };
     if (!ex && !title) return { problem: `${who}: give the item a name.` };
+    if (!ex && title.length > 160) return { problem: `${who}: the item name is ${title.length} characters — it can be up to 160. Shorten it.` };
     if (!ex && !(price >= 0.01)) return { problem: `${who}: enter the price in £.` };
     if (!(qty >= 1 && qty <= 20)) return { problem: `${who}: how many must be between 1 and 20.` };
     return { id, r, body: { ...(ex ? {} : { title, price }), qty, ...(st.variantId ? { variantId: st.variantId } : {}) } };

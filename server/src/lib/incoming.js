@@ -94,13 +94,13 @@ export async function incomingSnapshot(conn) {
 // (an order that came by message still has to be ordered). 'proxy' is the item's own proxy, else its group order's (null = you order it yourself).
 export async function toOrderList(conn) {
   const [rows] = await conn.query(
-    `SELECT go.id AS orderId, go.title AS \`order\`, COALESCE(ipx.name, opx.name) AS proxy, i.id AS itemId, i.title AS item, i.item_type AS type,
+    `SELECT go.id AS orderId, go.title AS \`order\`, COALESCE(ipx.name, opx.name) AS proxy, i.id AS itemId, i.title AS item, i.item_type AS type, i.source_url AS sourceUrl,
             COALESCE(c.member_name, c.variant_label) AS option_name, COUNT(*) AS qty
        FROM claims c JOIN items i ON i.id = c.item_id JOIN group_orders go ON go.id = c.order_id
        LEFT JOIN proxies ipx ON ipx.id = i.proxy_id LEFT JOIN proxies opx ON opx.id = go.proxy_id
       WHERE c.status = 'confirmed' AND c.pipeline = 'awaiting fulfillment' AND i.cancelled_at IS NULL AND go.cancelled_at IS NULL AND go.is_test = 0
-      GROUP BY go.id, go.title, COALESCE(ipx.name, opx.name), i.id, i.title, i.item_type, i.sort_order, COALESCE(c.member_name, c.variant_label)
+      GROUP BY go.id, go.title, COALESCE(ipx.name, opx.name), i.id, i.title, i.item_type, i.source_url, i.sort_order, COALESCE(c.member_name, c.variant_label)
       ORDER BY go.id DESC, i.sort_order, i.id, option_name`);
-  const out = rows.map((r) => ({ orderId: r.orderId, order: r.order, proxy: r.proxy || null, itemId: r.itemId, item: r.item, type: r.type, option: r.option_name || null, qty: Number(r.qty) }));
+  const out = rows.map((r) => ({ orderId: r.orderId, order: r.order, proxy: r.proxy || null, itemId: r.itemId, item: r.item, type: r.type, sourceUrl: r.sourceUrl || null, option: r.option_name || null, qty: Number(r.qty) }));
   return { rows: out, total: out.reduce((n, r) => n + r.qty, 0) };
 }

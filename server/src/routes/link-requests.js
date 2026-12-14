@@ -122,7 +122,7 @@ export function linkRequestRoutes(app, { pool, cfg }) {
   }));
 
   app.post('/api/admin/link-requests/:id/approve', requireAdmin, wrap(async (req, res) => {
-    const b = z.object({ title: z.string().trim().max(160).optional(), price: money.optional(), qty: z.number().int().min(1).max(20).optional(), itemId: z.number().int().positive().optional(), variantId: z.string().regex(/^\d{1,40}$/).optional(), secure: z.boolean().optional() }).parse(req.body || {});
+    const b = z.object({ title: z.string().trim().max(160, 'Item names can be up to 160 characters — please shorten this one.').optional(), price: money.optional(), qty: z.number().int().min(1).max(20).optional(), itemId: z.number().int().positive().optional(), variantId: z.string().regex(/^\d{1,40}$/).optional(), secure: z.boolean().optional() }).parse(req.body || {});
     const id = Number(req.params.id);
     const done = await withTx(pool, async (conn) => {
       const [[r]] = await conn.query('SELECT * FROM item_link_requests WHERE id = ? FOR UPDATE', [id]);

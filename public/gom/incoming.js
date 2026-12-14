@@ -86,11 +86,11 @@
     for (const r of rows) {
       if (!orders.has(r.orderId)) orders.set(r.orderId, { id: r.orderId, title: r.order, proxies: new Set(), items: new Map() });
       const o = orders.get(r.orderId); o.proxies.add(r.proxy || 'Me');
-      if (!o.items.has(r.itemId)) o.items.set(r.itemId, { id: r.itemId, title: r.item, proxy: r.proxy || 'Me', options: [], total: 0 });
+      if (!o.items.has(r.itemId)) o.items.set(r.itemId, { id: r.itemId, title: r.item, url: r.sourceUrl || null, proxy: r.proxy || 'Me', options: [], total: 0 });
       const it = o.items.get(r.itemId); it.options.push({ option: r.option, qty: r.qty }); it.total += r.qty;
     }
-    const itemLine = (it) => `${it.title}: ${it.options.some((x) => x.option) ? it.options.map((x) => `${x.qty}× ${x.option || 'no option'}`).join(', ') : `${it.total}×`}`;
-    const itemHtml = (it, showProxy) => `<div class="itemrow" data-to-order-item="${it.id}"><div class="grow"><strong>${esc(it.title)}</strong> <span class="sub">${it.total} in all${showProxy ? ` · ${esc(it.proxy)}` : ''}</span>
+    const itemLine = (it) => `${it.title}: ${it.options.some((x) => x.option) ? it.options.map((x) => `${x.qty}× ${x.option || 'no option'}`).join(', ') : `${it.total}×`}${it.url ? ` ${it.url}` : ''}`;
+    const itemHtml = (it, showProxy) => `<div class="itemrow" data-to-order-item="${it.id}"><div class="grow"><strong>${esc(it.title)}</strong> <span class="sub">${it.total} in all${showProxy ? ` · ${esc(it.proxy)}` : ''}${it.url ? ` · <a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" data-item-link>Open in the shop ↗</a>` : ''}</span>
         <div style="margin-top:4px">${it.options.some((x) => x.option) ? it.options.map((x) => `<span class="pill" data-option>${x.qty}× ${esc(x.option || 'no option')}</span>`).join(' ') : `<span class="pill" data-option>${it.total}×</span>`}</div></div></div>`;
     const groups = toOrderBy === 'order'
       ? [...orders.values()].map((o) => ({ key: `o${o.id}`, title: o.title, sub: [...o.proxies].join(', '), body: [...o.items.values()].map((it) => itemHtml(it, o.proxies.size > 1)).join(''), text: `${o.title} (${[...o.proxies].join(', ')})\n${[...o.items.values()].map(itemLine).join('\n')}`, total: [...o.items.values()].reduce((n, it) => n + it.total, 0) }))
