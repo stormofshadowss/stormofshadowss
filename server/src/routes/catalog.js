@@ -29,7 +29,7 @@ function checkItemCloseDate(itemDate, orderDate) {
 async function loadOrders(pool, whereSql, params, { admin }) {
   const today = todayUK();
   const [orders] = await pool.query(
-    `SELECT go.id, go.title, go.status, go.is_private, go.is_cards, go.no_proxy, (SELECT b.id FROM card_bundles b WHERE b.order_id = go.id) AS card_bundle_id, go.is_test, go.cancelled_at, go.archived_at, go.created_at, go.close_date, go.payment_deadline, go.expected_ship_date,
+    `SELECT go.id, go.title, go.status, go.is_private, go.is_cards, go.no_proxy, go.accepts_links, (SELECT b.id FROM card_bundles b WHERE b.order_id = go.id) AS card_bundle_id, go.is_test, go.cancelled_at, go.archived_at, go.created_at, go.close_date, go.payment_deadline, go.expected_ship_date,
             go.group_id, ag.name AS group_name, p.name AS proxy_name, oi.filename AS cover_file, oi.width AS cover_w, oi.height AS cover_h, gi.filename AS gcover_file, gi.width AS gcover_w, gi.height AS gcover_h
        FROM group_orders go JOIN artist_groups ag ON ag.id = go.group_id LEFT JOIN proxies p ON p.id = go.proxy_id
        LEFT JOIN images oi ON oi.id = go.cover_image_id LEFT JOIN images gi ON gi.id = ag.cover_image_id
@@ -69,7 +69,7 @@ async function loadOrders(pool, whereSql, params, { admin }) {
   const [outRows] = admin ? await pool.query("SELECT order_id, COUNT(*) AS n FROM claims WHERE order_id IN (?) AND status <> 'cancelled' AND NOT (status = 'confirmed' AND pipeline = 'completed') GROUP BY order_id", [orders.map((o) => o.id)]) : [[]];
   const outstandingOf = Object.fromEntries(outRows.map((r) => [r.order_id, Number(r.n)]));
   return orders.map((o) => ({
-    id: o.id, title: o.title, groupId: o.group_id, group: o.group_name, cover: imageOut(o.cover_file, o.cover_w, o.cover_h), groupCover: imageOut(o.gcover_file, o.gcover_w, o.gcover_h), status: !admin && o.status === 'open' && datePassed(o.close_date, today) ? 'closed' : o.status, closedByDate: o.status === 'open' && datePassed(o.close_date, today), isPrivate: !!o.is_private, isCards: !!o.is_cards, cardBundleId: o.card_bundle_id || null, ...(admin ? { noProxy: !!o.no_proxy } : {}), cancelled: !!o.cancelled_at, ...(admin ? { archivedAt: o.archived_at ? new Date(o.archived_at).toISOString() : null, outstanding: outstandingOf[o.id] || 0 } : {}), createdAt: o.created_at ? new Date(o.created_at).toISOString() : null,
+    id: o.id, title: o.title, groupId: o.group_id, group: o.group_name, cover: imageOut(o.cover_file, o.cover_w, o.cover_h), groupCover: imageOut(o.gcover_file, o.gcover_w, o.gcover_h), status: !admin && o.status === 'open' && datePassed(o.close_date, today) ? 'closed' : o.status, closedByDate: o.status === 'open' && datePassed(o.close_date, today), isPrivate: !!o.is_private, acceptsLinks: !!o.accepts_links, isCards: !!o.is_cards, cardBundleId: o.card_bundle_id || null, ...(admin ? { noProxy: !!o.no_proxy } : {}), cancelled: !!o.cancelled_at, ...(admin ? { archivedAt: o.archived_at ? new Date(o.archived_at).toISOString() : null, outstanding: outstandingOf[o.id] || 0 } : {}), createdAt: o.created_at ? new Date(o.created_at).toISOString() : null,
     closeDate: o.close_date, paymentDeadline: o.payment_deadline, expectedShipDate: o.expected_ship_date,
     ...(admin ? { proxy: o.proxy_name, isTest: !!o.is_test } : {}),
     items: items.filter((i) => i.order_id === o.id).map((i) => {
@@ -252,16 +252,16 @@ export function catalogRoutes(app, { pool, cfg }) {
   app.post('/api/admin/orders', requireAdmin, wrap(async (req, res) => {
     const b = z.object({
       groupId: z.number().int().positive(), title: z.string().trim().min(1).max(160),
-      isPrivate: z.boolean().optional(), isTest: z.boolean().optional(), noProxy: z.boolean().optional(), status: z.enum(['open', 'closed']).optional(),
+      isPrivate: z.boolean().optional(), isTest: z.boolean().optional(), noProxy: z.boolean().optional(), acceptsLinks: z.boolean().optional(), status: z.enum(['open', 'closed']).optional(),
       closeDate: date, paymentDeadline: date, expectedShipDate: date, proxy: z.string().trim().max(80).nullable().optional(),
     }).parse(req.body);
     const id = await withTx(pool, async (conn) => {
       if (b.isTest) await requireNotLive(conn);
       const proxyId = await proxyIdFor(conn, b.proxy);
       const [r] = await conn.query(
-        `INSERT INTO group_orders (group_id, title, status, is_private, is_test, close_date, payment_deadline, expected_ship_date, proxy_id, no_proxy)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        [b.groupId, b.title, b.status || 'open', b.isPrivate ? 1 : 0, b.isTest ? 1 : 0, b.closeDate || null, b.paymentDeadline || null, b.expectedShipDate || null, proxyId, b.noProxy ? 1 : 0]);
+        `INSERT INTO group_orders (group_id, title, status, is_private, is_test, close_date, payment_deadline, expected_ship_date, proxy_id, no_proxy, accepts_links)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [b.groupId, b.title, b.status || 'open', b.isPrivate ? 1 : 0, b.isTest ? 1 : 0, b.closeDate || null, b.paymentDeadline || null, b.expectedShipDate || null, proxyId, b.noProxy ? 1 : 0, b.acceptsLinks ? 1 : 0]);
       await audit(conn, req.account.id, 'order.create', 'order', r.insertId);
       return r.insertId;
     });
@@ -271,7 +271,7 @@ export function catalogRoutes(app, { pool, cfg }) {
   app.patch('/api/admin/orders/:id', requireAdmin, wrap(async (req, res) => {
     const id = Number(req.params.id);
     const b = z.object({
-      title: z.string().trim().min(1).max(160).optional(), isPrivate: z.boolean().optional(), isTest: z.boolean().optional(), noProxy: z.boolean().optional(), status: z.enum(['open', 'closed']).optional(),
+      title: z.string().trim().min(1).max(160).optional(), isPrivate: z.boolean().optional(), isTest: z.boolean().optional(), noProxy: z.boolean().optional(), acceptsLinks: z.boolean().optional(), status: z.enum(['open', 'closed']).optional(),
       closeDate: date, paymentDeadline: date, expectedShipDate: date, proxy: z.string().trim().max(80).nullable().optional(),
     }).parse(req.body);
     await withTx(pool, async (conn) => {
@@ -282,6 +282,7 @@ export function catalogRoutes(app, { pool, cfg }) {
       if (b.title !== undefined) add('title', b.title);
       if (b.isPrivate !== undefined) add('is_private', b.isPrivate ? 1 : 0);
       if (b.isTest !== undefined) { if (b.isTest) await requireNotLive(conn); add('is_test', b.isTest ? 1 : 0); }      // a test tick can't be added once the site is live
+      if (b.acceptsLinks !== undefined) add('accepts_links', b.acceptsLinks ? 1 : 0);                           // joiners may request items by pasting product links
       if (b.noProxy !== undefined) add('no_proxy', b.noProxy ? 1 : 0);                                         // ordered directly / on hand: never listed under "Log a proxy payment"
       if (b.status !== undefined) add('status', b.status);
       if (b.closeDate !== undefined) add('close_date', b.closeDate);

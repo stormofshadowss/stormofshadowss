@@ -296,7 +296,9 @@
       ${o.status !== 'open' ? '<div class="msg">This group order has closed, so it can\'t be claimed any more.</div>' : ''}
       ${o.status === 'open' ? stepsHtml(1) : ''}
       ${o.items.length ? `<div class="itemgrid">${o.items.map((it) => itemBlock(o, it)).join('')}</div>` : '<div class="card"><p class="muted">No items have been added yet.</p></div>'}
-      ${count() ? `<p><a class="pillbtn" href="#/basket">Review basket (${count()}) · ${totalText()}</a></p>` : ''}`;
+      ${count() ? `<p><a class="pillbtn" href="#/basket">Review basket (${count()}) · ${totalText()}</a></p>` : ''}
+      ${o.acceptsLinks && o.status === 'open' && SITE.linkBox ? SITE.linkBox(o) : ''}`;
+    if (o.acceptsLinks && o.status === 'open' && SITE.linkBoxLoad) SITE.linkBoxLoad(o.id);
   }
 
   function basketPage(message) {

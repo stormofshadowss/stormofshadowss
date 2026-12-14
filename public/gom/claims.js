@@ -8,7 +8,7 @@
     'enroute to GOM', 'arrived at GOM', 'checking parcel', 'ready to pack / on hand', 'packed', 'shipped', 'completed'];
   const BULK_STAGES = ['awaiting fulfillment', 'ordered via proxy / warehouse', 'arrived at proxy / warehouse', 'arrived at GOM', 'checking parcel', 'ready to pack / on hand'];
   const SORTS = [['person', 'Person (A–Z)'], ['owed', 'Most owed first'], ['stage', 'Earliest stage first'], ['newest', 'Newest first']];
-  let root = null, orders = [], claims = [], people = {}, cancelReqs = [], cancelDone = [];
+  let root = null, orders = [], claims = [], people = {}, cancelReqs = [], cancelDone = [], linkReqs = [], linkDone = [];
   const filter = { order: '', status: 'active', q: '', stage: '', unpaid: false, noDeadline: false, sort: 'person' };
   const READY_STAGE = 'ready to pack / on hand';
   // ready to pack but nothing tells us when its storage runs out (no date from Notion, no ready date, nothing set by hand) — these never reach the Overdue tab and joiners see no deadline
@@ -37,9 +37,9 @@
   let orderTotals = null;                                  // the chosen group order's total item cost (secured / still requested) — see orderTotalsCard()
   async function render(el) {
     root = el;
-    const [o, c, cr, cd] = await Promise.all([api('GET', '/api/admin/orders'), api('GET', `/api/admin/claims${filter.order ? `?order=${filter.order}` : ''}`), api('GET', '/api/admin/cancel-requests'), api('GET', '/api/admin/cancel-requests?status=decided')]);
+    const [o, c, cr, cd, lr, ld] = await Promise.all([api('GET', '/api/admin/orders'), api('GET', `/api/admin/claims${filter.order ? `?order=${filter.order}` : ''}`), api('GET', '/api/admin/cancel-requests'), api('GET', '/api/admin/cancel-requests?status=decided'), api('GET', '/api/admin/link-requests'), api('GET', '/api/admin/link-requests?status=decided')]);
     orders = o.json?.orders || []; claims = c.json?.claims || []; people = c.json?.people || {};
-    cancelReqs = cr.json?.requests || []; cancelDone = cd.json?.requests || [];
+    cancelReqs = cr.json?.requests || []; cancelDone = cd.json?.requests || []; linkReqs = lr.json?.requests || []; linkDone = ld.json?.requests || [];
     truncated = !!c.json?.truncated; orderTotals = filter.order ? (c.json?.orderTotals || null) : null; itemCostByOrder = c.json?.itemCostByOrder || {};
     draw();
   }
@@ -321,6 +321,55 @@
     GOM.toast(res.ok ? `Cancelled — ${money(res.json.refunded)} returned as credit${res.json.kept > 0 ? `, ${money(res.json.kept)} kept` : ''}.${movedNote(res.json.moved)}` : errText(res), !res.ok);
   }
 
+
+  // Joiners' requests BY LINK (orders that allow it). The site read each page; you check the name and set the £ price, then approve: the item is added to the order (once per link —
+  // a second person asking for the same link joins the same item) and their claim is made. The $ → £ rate is yours to set; it's remembered in this browser.
+  const rate = () => { try { const r = Number(localStorage.getItem('gom.usdgbp')); return r > 0 ? r : 0.8; } catch { return 0.8; } };
+  // the shop's price in £: as it is when the page showed £, × your rate when it showed $ (or didn't say), nothing suggested for any other currency
+  const gbpOf = (n, cur) => (n == null ? '' : cur === 'GBP' ? Number(n).toFixed(2) : !cur || cur === 'USD' ? (Math.round(n * rate() * 100) / 100).toFixed(2) : '');
+  const pageText = (r) => (r.priceUsd == null ? '' : r.currency === 'GBP' ? `£${r.priceUsd.toFixed(2)}` : !r.currency || r.currency === 'USD' ? `$${r.priceUsd.toFixed(2)}` : `${r.priceUsd.toFixed(2)} ${esc(r.currency)}`);
+  const READNOTE = { ok: '', partial: 'Price not certain — check it against the page.', failed: "Couldn't read this page — fill in the name and price from the link." };
+  function linkCard() {
+    if (!linkReqs.length && !linkDone.length) return '';
+    return `<div class="card" id="linkRequests"><h2>Requests by link ${linkReqs.length ? `<span class="pill warn" data-link-count>${linkReqs.length}</span>` : ''}</h2>
+      ${linkReqs.length ? `<div class="row" style="margin:0 0 6px"><p class="sub" style="margin:0">Joiners pasted these. Check each name and set the price in £, then approve — it's added to the order and their claim is made. Nothing is claimed until you do.</p>
+        <div class="btn-row" style="margin:0; align-items:center"><label class="sub" style="margin:0" for="lrRate">$1 = £</label><input id="lrRate" data-lr-rate type="number" step="0.01" min="0.01" value="${rate()}" style="width:90px"><label class="chk" style="margin:0"><input type="checkbox" data-lr-secure checked> Confirm claims when approving</label></div></div>`
+        : '<p class="muted">No requests waiting.</p>'}
+      ${linkReqs.map((r) => `<div class="itemrow" data-link-req="${r.id}" data-usd="${r.priceUsd !== null && (!r.currency || r.currency === 'USD') ? r.priceUsd : ''}" style="align-items:flex-start"><div class="grow">
+          <strong>@${esc(r.handle)}</strong> · ${esc(r.orderTitle)} <span class="sub">· <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.host)} ↗</a> · asked ${asked(r.requestedAt)}</span>
+          ${r.blocked ? '<div class="sub" data-link-warn>This handle is blocked.</div>' : ''}
+          ${r.note ? `<div class="sub" data-link-note>Their note: “${esc(r.note)}”</div>` : ''}
+          ${READNOTE[r.readState] ? `<div class="sub" data-link-read>${READNOTE[r.readState]}</div>` : ''}
+          ${r.existing ? `<div class="sub" data-link-existing><strong>Already an item in this order:</strong> “${esc(r.existing.title)}” at ${money(r.existing.price)} — approving adds their claim to it.</div>` : ''}
+          <div class="formgrid" style="max-width:720px; margin-top:6px"><div class="span2"><label>Item name</label><input data-lr-title value="${esc(r.existing ? r.existing.title : [r.title, r.variant].filter(Boolean).join(' — '))}" maxlength="160" ${r.existing ? 'disabled' : ''}></div>
+            <div><label>Price (£) each${r.priceUsd != null ? ` <span class="sub">— page: ${pageText(r)}${r.currency && r.currency !== 'USD' && r.currency !== 'GBP' ? ' (not $ or £ — enter it yourself)' : ''}</span>` : ''}</label><input data-lr-price data-auto="1" type="number" step="0.01" min="0.01" value="${r.existing ? r.existing.price.toFixed(2) : gbpOf(r.priceUsd, r.currency)}" ${r.existing ? 'disabled' : ''}></div>
+            <div><label>How many</label><input data-lr-qty type="number" min="1" max="20" value="${r.qty}"></div>
+            <div class="span2"><label>If you decline: message to them (optional)</label><input data-lr-note maxlength="255" placeholder="e.g. out of stock at the shop"></div></div></div>
+        <div class="btn-row" style="margin:0"><button data-act="lr-approve" data-id="${r.id}">Approve</button><button class="secondary" data-act="lr-decline" data-id="${r.id}">Decline</button><button class="sm secondary" data-act="lr-reread" data-id="${r.id}">Read the page again</button></div></div>`).join('')}
+      ${linkDone.length ? `<details style="margin-top:10px"><summary>Recently decided (${linkDone.length})</summary>${linkDone.map((r) => `<div class="sub" data-link-done style="margin:6px 0">@${esc(r.handle)} — ${esc(r.title || r.host)} × ${r.qty}: <strong>${esc(r.status)}</strong>${r.decisionNote ? ` — “${esc(r.decisionNote)}”` : ''}</div>`).join('')}</details>` : ''}</div>`;
+  }
+  async function linkAction(b) {
+    const id = Number(b.dataset.id), row = b.closest('[data-link-req]'), r = linkReqs.find((x) => x.id === id);
+    if (b.dataset.act === 'lr-reread') {
+      b.disabled = true; const res = await api('POST', `/api/admin/link-requests/${id}/reread`, {}); await render(root);
+      return GOM.toast(res.ok ? (res.json.state === 'failed' ? "Still couldn't read that page." : 'Read again.') : errText(res), !res.ok || res.json?.state === 'failed');
+    }
+    if (b.dataset.act === 'lr-decline') {
+      const note = $('[data-lr-note]', row).value.trim();
+      if (!(await GOM.confirm(`Decline @${r.handle}'s request for ${r.title || r.host}?${note ? '\n\nThey will see your message.' : ''}`, { ok: 'Decline it', cancel: 'Not yet' }))) return;
+      const res = await api('POST', `/api/admin/link-requests/${id}/decline`, note ? { note } : {});
+      await render(root); GOM.refreshBadges(); return GOM.toast(res.ok ? 'Declined.' : errText(res), !res.ok);
+    }
+    const title = $('[data-lr-title]', row).value.trim(), price = Number($('[data-lr-price]', row).value), qty = Number($('[data-lr-qty]', row).value);
+    if (!r.existing && !title) return GOM.toast('Give the item a name.', true);
+    if (!r.existing && !(price >= 0.01)) return GOM.toast('Enter the price in £.', true);
+    if (!(qty >= 1 && qty <= 20)) return GOM.toast('How many: between 1 and 20.', true);
+    const secure = $('[data-lr-secure]', root)?.checked !== false;
+    const res = await api('POST', `/api/admin/link-requests/${id}/approve`, { ...(r.existing ? {} : { title, price }), qty, secure });
+    await render(root); GOM.refreshBadges();
+    GOM.toast(res.ok ? `Approved — ${res.json.claimIds.length} claim${res.json.claimIds.length === 1 ? '' : 's'} for @${r.handle}${res.json.confirmed ? ' (confirmed)' : ' (left as requests)'}.` : errText(res), !res.ok);
+  }
+
   // ── Add a claim for someone ──
   const addItems = () => (orders.find((o) => String(o.id) === String(addS.orderId))?.items || []).filter((i) => !i.cancelled);
   const addItem = () => addItems().find((i) => String(i.id) === String(addS.itemId));
@@ -455,6 +504,7 @@
     const goCount = byOrder.size;
     root.innerHTML = `<div class="row" style="margin:18px 0 10px"><h1 style="margin:0">Claims</h1><div class="btn-row" style="margin:0"><button class="sm" data-act="add-open" aria-expanded="${addOpen}">+ Add a claim</button><span role="group" aria-label="How to group claims" style="display:inline-flex; gap:8px"><button class="sm ${view === 'person' ? '' : 'secondary'}" data-act="view" data-view="person" aria-pressed="${view === 'person'}">By person</button><button class="sm ${view === 'item' ? '' : 'secondary'}" data-act="view" data-view="item" aria-pressed="${view === 'item'}">By item</button></span></div></div>
       ${truncated ? `<div class="card" data-truncated style="border:2px solid var(--accent)"><strong>Only the first ${claims.length.toLocaleString('en-GB')} claims are shown.</strong> There are more than that — narrow it with <em>Group order</em> above to see the rest.</div>` : ''}
+      ${linkCard()}
       ${cancelCard()}
       ${addCard()}
       ${orderTotalsCard()}
@@ -485,6 +535,7 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     if (b.dataset.act === 'cancel-approve' || b.dataset.act === 'cancel-decline') return cancelAction(b);
+    if (b.dataset.act === 'lr-approve' || b.dataset.act === 'lr-decline' || b.dataset.act === 'lr-reread') return linkAction(b);
     const id = Number(b.dataset.id);
     const claim = claims.find((c) => c.id === id);
     switch (b.dataset.act) {
@@ -697,6 +748,13 @@
   function onInput(e) {
     if (e.target.closest?.('[data-form="fix"]')) return readFix(e.target);
     if (e.target.closest?.('#addClaim')) return readAdd(e.target);
+    if (e.target.matches?.('[data-lr-rate]')) {                                       // a new rate refreshes every price you haven't typed yourself
+      const v = Number(e.target.value); if (!(v > 0)) return;
+      try { localStorage.setItem('gom.usdgbp', String(v)); } catch { /* fine */ }
+      $$('[data-link-req]', root).forEach((row) => { const f = $('[data-lr-price]', row); if (f && !f.disabled && f.dataset.auto === '1' && row.dataset.usd) f.value = (Math.round(Number(row.dataset.usd) * v * 100) / 100).toFixed(2); });
+      return;
+    }
+    if (e.target.matches?.('[data-lr-price]')) { e.target.dataset.auto = '0'; return; }
     if (e.target.matches?.('[data-keep]')) {                                          // what they'd get back, as you type the fee
       const row = e.target.closest('[data-cancel-req]'), paid = Number(row.dataset.paid), keep = Number(e.target.value || 0), box = $('[data-keep-preview]', row);
       box.textContent = Number.isNaN(keep) || keep < 0 ? 'Enter a fee of £0 or more.' : keep > paid + 0.004 ? `They have only paid ${money(paid)}.` : `They'd get ${money(Math.round((paid - keep) * 100) / 100)} back as credit${keep > 0 ? `; you keep ${money(keep)}` : ''}.`;
@@ -710,7 +768,7 @@
 
   GOM.registerTab({
     id: 'claims', label: 'Claims',
-    badgeCount: async () => ((await api('GET', '/api/admin/cancel-requests')).json?.requests || []).length,
+    badgeCount: async () => ((await api('GET', '/api/admin/cancel-requests')).json?.requests || []).length + ((await api('GET', '/api/admin/link-requests')).json?.requests || []).length,
     async render(el) { await render(el); el.onclick = onClick; el.onsubmit = onSubmit; el.onchange = onChange; el.oninput = onInput; },
   });
 })();

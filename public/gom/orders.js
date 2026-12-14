@@ -58,6 +58,7 @@
         ${dateInput('closeDate', o?.closeDate, 'Closes')}${dateInput('paymentDeadline', o?.paymentDeadline, 'Payment due')}${dateInput('expectedShipDate', o?.expectedShipDate, 'Expected ship date')}
         <div><label>Proxy</label><input name="proxy" list="proxyList" value="${esc(o?.proxy || '')}" maxlength="80"></div>
         <div class="full"><label class="chk"><input type="checkbox" name="isPrivate" ${o?.isPrivate ? 'checked' : ''}> Private — not listed publicly (for off-site orders you assign by hand)</label></div>
+        <div class="full"><label class="chk"><input type="checkbox" name="acceptsLinks" ${o?.acceptsLinks ? 'checked' : ''}> Let joiners request items by pasting product links</label><div class="sub">For a shop with too many items to list (binder pages, sleeves…). Joiners paste links on this order's page; the requests wait in the Claims tab for you to check the price and approve.</div></div>
         <div class="full"><label class="chk"><input type="checkbox" name="noProxy" ${o?.noProxy ? 'checked' : ''}> Ordered direct / on hand — not via a proxy</label><div class="sub">Leaves all its items off the Proxy tab's “Log a proxy payment” list.</div></div>
         <div class="full"><label class="chk"><input type="checkbox" name="isTest" ${o?.isTest ? 'checked' : ''}> Test order — can be deleted with everything on it (payments, parcels…) from the Launch tab, until you go live</label></div>
       </div>
@@ -402,7 +403,7 @@
       }
       if (!groupId) return showMsg(form, 'Choose a group, or type a new group name.');
       const r = await api('POST', '/api/admin/orders', {
-        groupId, title: val(form, 'title'), status: val(form, 'status'), isPrivate: form.elements.isPrivate.checked, noProxy: form.elements.noProxy.checked, isTest: form.elements.isTest.checked,
+        groupId, title: val(form, 'title'), status: val(form, 'status'), isPrivate: form.elements.isPrivate.checked, acceptsLinks: form.elements.acceptsLinks.checked, noProxy: form.elements.noProxy.checked, isTest: form.elements.isTest.checked,
         closeDate: val(form, 'closeDate') || null, paymentDeadline: val(form, 'paymentDeadline') || null,
         expectedShipDate: val(form, 'expectedShipDate') || null, proxy: val(form, 'proxy') || null,
       });
@@ -410,7 +411,7 @@
       showNew = false; itemsFor = r.json.id; addItemOpen = true; await render(root); GOM.toast('Group order created — now add its items.');
     } else if (kind === 'edit-order') {
       const r = await api('PATCH', `/api/admin/orders/${form.dataset.id}`, {
-        title: val(form, 'title'), status: val(form, 'status'), isPrivate: form.elements.isPrivate.checked, noProxy: form.elements.noProxy.checked, isTest: form.elements.isTest.checked,
+        title: val(form, 'title'), status: val(form, 'status'), isPrivate: form.elements.isPrivate.checked, acceptsLinks: form.elements.acceptsLinks.checked, noProxy: form.elements.noProxy.checked, isTest: form.elements.isTest.checked,
         closeDate: val(form, 'closeDate') || null, paymentDeadline: val(form, 'paymentDeadline') || null,
         expectedShipDate: val(form, 'expectedShipDate') || null, proxy: val(form, 'proxy') || null,
       });
