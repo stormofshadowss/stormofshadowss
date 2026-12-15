@@ -369,6 +369,7 @@
         <strong>@${esc(r.handle)}</strong> × <span data-lr-qtytext>${r.qty}</span> <span class="sub">· asked ${asked(r.requestedAt)}${r.note ? ` · their note: <span data-link-note>“${esc(r.note)}”</span>` : ''}${r.blocked ? ' · <span data-link-warn>blocked handle</span>' : ''}</span>
         ${READNOTE[r.readState] && !r.variants?.length ? `<div class="sub" data-link-read>${READNOTE[r.readState]}</div>` : ''}
         ${r.variants?.length && !r.variantId ? `<div class="sub" data-link-read>The link didn't say which option — ${st.variantId ? 'check this is the right one:' : 'choose one:'}</div>` : ''}
+        ${r.hasImage && !ex ? '<div class="sub" data-link-pic>📷 A picture was found — it is copied onto the item when you approve.</div>' : ''}
         ${ex ? `<div class="sub" data-link-existing><strong>Already an item in this order:</strong> “${esc(ex.title)}” at ${money(ex.price)} — approving adds their claim to it.</div>` : ''}
         <div class="formgrid" style="max-width:760px; margin-top:6px">
           ${r.variants?.length ? `<div class="span2"><label>Option</label><select data-lr-variant><option value="">— choose —</option>${r.variants.map((v) => `<option value="${esc(v.id)}" ${v.id === st.variantId ? 'selected' : ''}>${esc(v.title)}${v.price != null ? ` — ${pageText(v.price, r.currency)}` : ''}</option>`).join('')}</select></div>` : ''}
@@ -413,13 +414,13 @@
     if (act === 'lr-approve-all') {
       const key = b.dataset.key, rows = [...root.querySelectorAll('[data-link-req]')].filter((row) => keyOf(linkReqs.find((x) => x.id === Number(row.dataset.linkReq))) === key);
       const plan = rows.map(lrPayload), bad = plan.find((x) => x.problem); if (bad) return GOM.toast(bad.problem, true);
-      const secure = $('[data-lr-secure]', root)?.checked !== false; let done = 0, claims = 0;
+      const secure = $('[data-lr-secure]', root)?.checked !== false; let done = 0, claims = 0, noPic = 0;
       for (const x of plan) {
         const res = await api('POST', `/api/admin/link-requests/${x.id}/approve`, { ...x.body, secure });
         if (!res.ok) { await render(root); GOM.refreshBadges(); return GOM.toast(`Approved ${done} of ${plan.length} — stopped at @${x.r.handle}: ${errText(res)}`, true); }
-        done += 1; claims += res.json.claimIds.length;
+        done += 1; claims += res.json.claimIds.length; if (res.json.image === 'failed') noPic += 1;
       }
-      await render(root); GOM.refreshBadges(); return GOM.toast(`Approved all ${done} — ${claims} claim${claims === 1 ? '' : 's'}${secure ? ' (confirmed)' : ' (left as requests)'}.`);
+      await render(root); GOM.refreshBadges(); return GOM.toast(`Approved all ${done} — ${claims} claim${claims === 1 ? '' : 's'}${secure ? ' (confirmed)' : ' (left as requests)'}.${noPic ? ` ${noPic} picture${noPic === 1 ? '' : 's'} couldn't be copied — add them under Items.` : ''}`, !!noPic);
     }
     const id = Number(b.dataset.id), row = b.closest('[data-link-req]'), r = linkReqs.find((x) => x.id === id);
     if (act === 'lr-reread') {
@@ -436,7 +437,7 @@
     const secure = $('[data-lr-secure]', root)?.checked !== false;
     const res = await api('POST', `/api/admin/link-requests/${id}/approve`, { ...x.body, secure });
     await render(root); GOM.refreshBadges();
-    GOM.toast(res.ok ? `Approved — ${res.json.claimIds.length} claim${res.json.claimIds.length === 1 ? '' : 's'} for @${r.handle}${res.json.confirmed ? ' (confirmed)' : ' (left as requests)'}.` : errText(res), !res.ok);
+    GOM.toast(res.ok ? `Approved — ${res.json.claimIds.length} claim${res.json.claimIds.length === 1 ? '' : 's'} for @${r.handle}${res.json.confirmed ? ' (confirmed)' : ' (left as requests)'}.${res.json.image === 'failed' ? " The picture couldn't be copied — add one under Items." : ''}` : errText(res), !res.ok || res.json.image === 'failed');
   }
 
   // ── Add a claim for someone ──

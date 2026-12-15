@@ -51,21 +51,23 @@ test('THE SERVER IS NOT SENT ANYWHERE PRIVATE: private and local addresses are r
 
 test('READING A PAGE: a Shopify-style product (the .js data, with the chosen variant), and a plain page with product data in it', async () => {
   const pages = {
-    'https://shop.example/products/pages-9.js': JSON.stringify({ title: 'Binder pages &amp; more', variants: [{ id: 11, title: 'Pink / 10 pack', price: 750 }, { id: 12, title: 'Blue / 10 pack', price: 799 }] }),
+    'https://shop.example/products/pages-9.js': JSON.stringify({ title: 'Binder pages &amp; more', featured_image: '//cdn.shop.example/main.jpg', variants: [{ id: 11, title: 'Pink / 10 pack', price: 750, featured_image: { src: 'https://cdn.shop.example/pink.jpg' } }, { id: 12, title: 'Blue / 10 pack', price: 799 }] }),
     'https://shop.example/products/one.js': JSON.stringify({ title: 'Toploader 20pk', variants: [{ id: 1, title: 'Default Title', price: 399 }] }),
     'https://plain.example/item': '<html><head><title>x</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Sleeve set","offers":{"@type":"Offer","price":"12.50","priceCurrency":"USD"}}</script></head></html>',
     'https://multi.example/item': '<script type="application/ld+json">{"@type":"Product","name":"Binder","offers":[{"price":"20","priceCurrency":"USD"},{"price":"25","priceCurrency":"USD"}]}</script>',
-    'https://og.example/item': '<meta property="og:title" content="Nice thing"><meta property="product:price:amount" content="5.00"><meta property="product:price:currency" content="USD">',
+    'https://og.example/item': '<meta property="og:image" content="/img/og.png"><meta property="og:title" content="Nice thing"><meta property="product:price:amount" content="5.00"><meta property="product:price:currency" content="USD">',
   };
   const getText = async (u) => { const k = u.split('?')[0]; if (!(k in pages)) throw new Error('The page answered 404'); return pages[k]; };
   const read = (url) => readProduct(url, { getText });
-  assert.deepEqual(await read('https://shop.example/products/pages-9?variant=11'), { title: 'Binder pages & more', variant: 'Pink / 10 pack', variantId: '11', variants: [{ id: '11', title: 'Pink / 10 pack', price: 7.5 }, { id: '12', title: 'Blue / 10 pack', price: 7.99 }], price: 7.5, currency: 'USD', state: 'ok' });
+  assert.deepEqual(await read('https://shop.example/products/pages-9?variant=11'), { image: 'https://cdn.shop.example/pink.jpg', title: 'Binder pages & more', variant: 'Pink / 10 pack', variantId: '11', variants: [{ id: '11', title: 'Pink / 10 pack', price: 7.5, image: 'https://cdn.shop.example/pink.jpg' }, { id: '12', title: 'Blue / 10 pack', price: 7.99, image: null }], price: 7.5, currency: 'USD', state: 'ok' });
   const noVariant = await read('https://shop.example/products/pages-9');
+  assert.equal(noVariant.image, 'https://cdn.shop.example/main.jpg', 'no option chosen: the product\'s main picture (a protocol-relative address is made whole)');
+  assert.equal((await read('https://shop.example/products/pages-9?variant=12')).image, 'https://cdn.shop.example/main.jpg', 'an option without a picture of its own: the main one');
   assert.deepEqual([noVariant.state, noVariant.variant, noVariant.price], ['partial', null, 7.5], 'no variant chosen in the link: the cheapest price, marked as not certain');
-  assert.deepEqual(await read('https://shop.example/products/one'), { title: 'Toploader 20pk', variant: null, variantId: '1', variants: [], price: 3.99, currency: 'USD', state: 'ok' });
+  assert.deepEqual(await read('https://shop.example/products/one'), { image: null, title: 'Toploader 20pk', variant: null, variantId: '1', variants: [], price: 3.99, currency: 'USD', state: 'ok' });
   assert.deepEqual([(await read('https://plain.example/item')).title, (await read('https://plain.example/item')).price, (await read('https://plain.example/item')).state], ['Sleeve set', 12.5, 'ok']);
   const multi = await read('https://multi.example/item'); assert.deepEqual([multi.price, multi.state], [20, 'partial'], 'several prices on the page: the lowest, marked as not certain');
-  const og = await read('https://og.example/item'); assert.deepEqual([og.title, og.price, og.state], ['Nice thing', 5, 'partial'], 'a price from meta tags alone could be another variant\'s: marked as not certain');
+  const og = await read('https://og.example/item'); assert.equal(og.image, 'https://og.example/img/og.png', 'a page\'s og:image, made whole'); assert.deepEqual([og.title, og.price, og.state], ['Nice thing', 5, 'partial'], 'a price from meta tags alone could be another variant\'s: marked as not certain');
   // a UK visitor can be shown £: the page says so, and that is what is recorded (not a guessed $)
   pages['https://uk.example/products/gbp.js'] = JSON.stringify({ title: 'UK sleeves', variants: [{ id: 1, title: 'Default Title', price: 899 }] });
   pages['https://uk.example/products/gbp'] = '<meta property="og:price:currency" content="GBP">';
@@ -193,4 +195,54 @@ test('VARIANTS: a link that names no variant keeps the product\'s variants for t
   const to2 = await api('POST', `/api/admin/link-requests/${r4.id}/approve`, { variantId: '2', price: 1 }); assert.equal(to2.json.itemId, first.json.itemId, 'a later no-variant request, given variant 2, joins the existing variant-2 item');
   assert.equal((await api('POST', `/api/admin/link-requests/${(await ask(fresh(), `${SL} 25`, shopOrder), (await queue()).pop()).id}/approve`, { variantId: 'abc', price: 1 })).status, 400, 'a variant id is digits');
   app.locals.readProduct = was;
+});
+
+test('THE PRODUCT PICTURE: copied onto our server when the item is made, the chosen option\'s own picture when the page has one; never stops an approval; never fetched twice; refused from a private address', async () => {
+  const sharp = (await import('sharp')).default, fs = await import('node:fs/promises');
+  const png = await sharp({ create: { width: 40, height: 60, channels: 3, background: '#ff8fb3' } }).png().toBuffer();
+  const PIC = 'https://shop.example/products/with-pic', asked = [], wasR = app.locals.readProduct, wasF = app.locals.fetchImage;
+  const V = [{ id: '5', title: 'Pink', price: 5, image: 'https://cdn.example/pink.png' }, { id: '6', title: 'Blue', price: 5, image: null }];
+  app.locals.readProduct = async (u) => (u.startsWith(PIC) ? { title: 'Pic product', variant: null, variantId: null, variants: V, image: 'https://cdn.example/main.png', price: 5, currency: 'USD', state: 'partial' } : wasR(u));
+  let mode = 'ok';
+  app.locals.fetchImage = async (u) => { asked.push(u); if (mode === 'down') throw new Error('The page took too long'); return mode === 'html' ? Buffer.from('<html>not a picture</html>') : png; };
+  const files = async () => (await fs.readdir(app.cfg.uploadsDir)).filter((f) => f.endsWith('.webp')).length;
+  const o5 = (await api('POST', '/api/admin/orders', { groupId: w.group, title: 'Pictures', acceptsLinks: true })).json.id;
+  const req = async (text) => { const h = fresh(); await ask(h, text, o5); return (await queue()).find((x) => x.handle === h); };
+  const itemOf = async (id) => (await api('GET', '/api/admin/orders')).json.orders.find((o) => o.id === o5).items.find((i) => i.id === id);
+  const before = await files();
+
+  const a = await req(PIC); assert.equal(a.hasImage, true);
+  const ok = await api('POST', `/api/admin/link-requests/${a.id}/approve`, { title: 'Pic — Pink', price: 4, variantId: '5' });
+  assert.equal(ok.json.image, 'added'); assert.deepEqual(asked, ['https://cdn.example/pink.png'], 'the option\'s own picture, not the main one');
+  const it = await itemOf(ok.json.itemId); assert.match(it.image.url, /^\/uploads\/[a-f0-9]{32}\.webp$/); assert.equal((await files()) - before, 2, 'the picture and its thumbnail, on our server');
+  const joiner = await req(`${PIC}?variant=5`); const again = await api('POST', `/api/admin/link-requests/${joiner.id}/approve`, { price: 1 });
+  assert.equal(again.json.itemId, ok.json.itemId); assert.equal(again.json.image, 'kept'); assert.equal(asked.length, 1, 'not fetched again for an item that has its picture');
+
+  // an option with no picture of its own gets the product's main one
+  const b = await req(PIC); const blue = await api('POST', `/api/admin/link-requests/${b.id}/approve`, { title: 'Pic — Blue', price: 4, variantId: '6' });
+  assert.deepEqual([blue.json.image, asked[1]], ['added', 'https://cdn.example/main.png']);
+
+  // it never stops an approval: the picture can't be had / isn't a picture → the item is made without one, and no stray files are left
+  mode = 'down'; const c = await req(`${PIC}?variant=5&x=1`); const n0 = await files();
+  const noPic = await api('POST', `/api/admin/link-requests/${c.id}/approve`, { title: 'Pic — Pink 2', price: 4, variantId: '6' }); assert.equal(noPic.json.image, 'kept', 'it joined the existing option — nothing to fetch');
+  const d = await req(`${PIC}?variant=6`); await app.q('UPDATE items SET image_id = NULL WHERE id = ?', [blue.json.itemId]);
+  const failed = await api('POST', `/api/admin/link-requests/${d.id}/approve`, { price: 1 }); assert.equal(failed.status, 200); assert.equal(failed.json.image, 'failed'); assert.equal((await itemOf(blue.json.itemId)).image ?? null, null);
+  mode = 'html'; const e = await req(`${PIC}?variant=6`); const notPic = await api('POST', `/api/admin/link-requests/${e.id}/approve`, { price: 1 }); assert.equal(notPic.json.image, 'failed'); assert.equal(await files(), n0, 'nothing left behind');
+  mode = 'ok'; const f = await req(`${PIC}?variant=6`); const later = await api('POST', `/api/admin/link-requests/${f.id}/approve`, { price: 1 });
+  assert.equal(later.json.image, 'added', 'a later approval gives a picture-less item its picture'); assert.ok((await itemOf(blue.json.itemId)).image);
+
+  // two people approving at once: if the item got its picture while this one was being fetched, the spare copy is deleted
+  const h2 = await req(`${PIC}?variant=6&race=1`); await app.q('UPDATE items SET image_id = NULL WHERE id = ?', [blue.json.itemId]); const nRace = await files();
+  const [[theirs]] = await app.q('SELECT image_id FROM items WHERE id = ?', [ok.json.itemId]).then((r) => [r]);
+  app.locals.fetchImage = async () => { await app.q('UPDATE items SET image_id = ? WHERE id = ?', [theirs.image_id, blue.json.itemId]); return png; };
+  const raced = await api('POST', `/api/admin/link-requests/${h2.id}/approve`, { variantId: '6', price: 1 }); assert.equal(raced.json.image, 'kept'); assert.equal(await files(), nRace, 'the spare copy was not left behind');
+  await app.q('UPDATE items SET image_id = NULL WHERE id = ?', [blue.json.itemId]); app.locals.fetchImage = async () => png;
+
+  // no picture on the page → none; joiners never see where it came from
+  app.locals.readProduct = async () => ({ title: 'No pic', variant: null, variantId: null, variants: [], image: null, price: 3, currency: 'USD', state: 'ok' });
+  const g = await req('https://shop.example/products/nopic'); assert.equal(g.hasImage, false);
+  assert.equal((await api('POST', `/api/admin/link-requests/${g.id}/approve`, { title: 'No pic', price: 3 })).json.image, 'none');
+  const { getImage } = await import('../src/lib/link-meta.js');
+  await assert.rejects(getImage('http://127.0.0.1/x.png'), /not allowed/i); await assert.rejects(getImage('http://169.254.169.254/latest/meta-data'), /not allowed/i);
+  app.locals.readProduct = wasR; app.locals.fetchImage = wasF;
 });

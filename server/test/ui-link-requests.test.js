@@ -157,3 +157,24 @@ test('THE LINK IS KEPT: an item made from a request carries its shop link (the e
   assert.ok(p.qa('[data-act="copy"]').some((b) => (b.dataset.text || '').includes(`${LK}?variant=77`)), 'and the copied list carries it');
   p.close(); app.locals.readProduct = was;
 });
+
+test('THE PICTURE ON THE SCREEN: the queue says a picture was found; approving copies it onto the item (shown with the item); if it can\'t be copied the GOM is told and the item is still made', async () => {
+  const sharp = (await import('sharp')).default, png = await sharp({ create: { width: 30, height: 30, channels: 3, background: '#cccccc' } }).png().toBuffer();
+  const SP = 'https://shop.example/products/screen-pic', wasR = app.locals.readProduct, wasF = app.locals.fetchImage, h = handle();
+  app.locals.readProduct = async (u) => (u.startsWith(SP) ? { title: 'Screen pic', variant: null, variantId: null, variants: [], image: 'https://cdn.example/p.png', price: 5, currency: 'USD', state: 'ok' } : wasR(u));
+  let fail = false; app.locals.fetchImage = async () => { if (fail) throw new Error('down'); return png; };
+  const o6 = (await app.api('POST', '/api/admin/orders', { groupId: w.group, title: 'Screen pics', acceptsLinks: true }, admin)).json.id;
+  await app.api('POST', '/api/link-requests', { handle: h, orderId: o6, text: SP }); await app.api('POST', '/api/link-requests', { handle: handle(), orderId: o6, text: `${SP}?v=2` });
+  const p = await claimsTab(); const row = () => p.qa('[data-link-req]').find((r) => p.text(r).includes(`@${h}`));
+  assert.match(p.text(p.q('[data-link-pic]', row())), /A picture was found/);
+  await p.click(p.q('[data-act="lr-approve"]', row())); await sleep(500); await p.settle(); assert.doesNotMatch(toast(p), /picture couldn't/);
+  const it = (await app.api('GET', '/api/admin/orders', undefined, admin)).json.orders.find((o) => o.id === o6).items[0]; assert.ok(it.image?.url, 'the item has its picture');
+  assert.equal((await app.api('GET', '/api/orders', undefined, null)).json.orders.find((o) => o.id === o6).items[0].image.url, it.image.url, 'and joiners see it');
+  fail = true; const h3 = handle(); await app.api('POST', '/api/link-requests', { handle: h3, orderId: o6, text: 'https://shop.example/products/screen-pic2' });
+  app.locals.readProduct = async (u) => ({ title: 'Second', variant: null, variantId: null, variants: [], image: 'https://cdn.example/q.png', price: 5, currency: 'USD', state: 'ok' });
+  await app.api('POST', '/api/link-requests', { handle: h3, orderId: o6, text: 'https://shop.example/products/other' });
+  const p2 = await claimsTab(); const r3 = p2.qa('[data-link-req]').find((r) => p2.text(r).includes(`@${h3}`));
+  await p2.type(p2.q('[data-lr-title]', r3), 'Second'); await p2.type(p2.q('[data-lr-price]', r3), '4'); await p2.click(p2.q('[data-act="lr-approve"]', r3)); await sleep(500); await p2.settle();
+  assert.match(toast(p2), /Approved — 1 claim.*The picture couldn't be copied — add one under Items/); p.close(); p2.close();
+  app.locals.readProduct = wasR; app.locals.fetchImage = wasF;
+});
