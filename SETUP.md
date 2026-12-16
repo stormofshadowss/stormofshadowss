@@ -882,6 +882,8 @@ Nothing to run by hand. Every box card (**Warehouse → Boxes**, in *Boxes being
 - It is refused if every item is set to *No EMS* (or *No customs*) while the box has that total — the money would have nowhere to go.
 
 ### A set for every member (e.g. each member's pouch + photocard)
+**What joiners see:** ONE item (the title you typed) with a section per member, each with its own parts to tap, instead of a separate item per member. There is **no "Claim the whole set" button** on these — the whole thing is normally its own listing, and this is for people who want only part of it. (Sets made this way before this change are grouped automatically when two or more in an order share the same title after the member's name.)
+
 **Where it is:** inside **Add item** — pick **A set for every member** from the **Type** list. The form then shows just what applies (title, members, parts and prices, sizes, dates, proxy) and the button reads *Add a set for each member*.
 
 No migration. When a set is really **one small pair per member** — Bang Chan's pouch + Bang Chan's photocard, Lee Know's pouch + Lee Know's photocard — one big set makes the whole thing wait for every part to be claimed. Instead use **Group Orders → open the order → "Add a set for every member"** (under the Add item form):

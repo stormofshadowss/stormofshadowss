@@ -246,6 +246,31 @@
   const tile = (it, name, sub, closed) => `<div class="opt${qtyOf(it.id, name, null) ? ' on' : ''}" data-opt="${esc(name)}"><span class="opt-name">${esc(name)}</span> <span class="opt-sub">${sub}${closed ? '' : optLimit(it, name)}</span>${stepper(it.id, name, null, closed)}</div>`;
   const sizePill = (it, v, closed) => `<div class="sizepill${qtyOf(it.id, null, v) ? ' on' : ''}" data-opt="${esc(v)}"><span class="sz">Size ${esc(v)}</span>${closed ? '' : ` <span class="opt-sub">${optLimit(it, v).replace(/^ · /, '')}</span>`} ${stepper(it.id, null, v, closed)}</div>`;
 
+  const pairMember = (it) => (it.pairGroup && it.title.endsWith(` — ${it.pairGroup}`) ? it.title.slice(0, -(it.pairGroup.length + 3)) : it.title);
+  // A set for every member is ONE item to joiners: one card, a section per member (each member's own parts), and no "claim the whole set" — that is usually its own listing.
+  function pairCard(o, list) {
+    const first = list[0];
+    const closedAll = o.status !== 'open' || list.every((x) => x.closed);
+    const html = `<div class="card"><div class="row"><div><strong>${esc(first.pairGroup)}</strong>${first.requiresFullSet ? '<div class="sub"><strong>every part must be claimed for it to go ahead</strong></div>' : ''}</div></div>
+      ${first.description ? `<p class="itemdesc">${esc(first.description)}</p>` : ''}
+      <p class="sub" data-pair-note>Pick the member(s) you want and press + on the part(s) you need. Each part goes in the first set with a free space for it, or a new set starts.</p>
+      ${list.map((x) => itemBlockRaw(o, x, true)).join('')}</div>`;
+    return wrapCard(html, list.find((x) => x.image) || first, first.pairGroup, `data-pair-card="${esc(first.pairGroup)}"`, closedAll, true);
+  }
+  function wrapCard(html, it, title, attrs, closed, wide) {
+    const pic = it.image ? picbox(it.image, title) : `<div class="picbox ph" data-i="${esc(SITE.initials(title))}" style="--h:${SITE.hue(title)}" aria-hidden="true"></div>`;
+    return `<div class="card item${wide ? ' wide' : ''}${closed ? ' closed' : ''}" ${attrs}>${pic}<div class="item-body">${html.slice('<div class="card">'.length, html.lastIndexOf('</div>'))}</div></div>`;
+  }
+  function itemsHtml(o) {
+    const done = new Set();
+    return o.items.map((it) => {
+      if (!it.pairGroup || it.type !== 'set') return itemBlock(o, it);
+      if (done.has(it.pairGroup)) return '';
+      done.add(it.pairGroup);
+      const list = o.items.filter((x) => x.type === 'set' && x.pairGroup === it.pairGroup);
+      return list.length > 1 ? pairCard(o, list) : itemBlock(o, it);
+    }).join('');
+  }
   function itemBlock(o, it) {
     const html = itemBlockRaw(o, it);                                                              // one <div class="card">…</div>
     if (!html.startsWith('<div class="card">')) return html;
@@ -255,7 +280,7 @@
   }
   // 1 Choose · 2 Check · 3 Claim — where you are in claiming
   const stepsHtml = (n) => `<ol class="steps" aria-label="Claiming steps">${['Choose', 'Check', 'Claim'].map((l, i) => `<li class="${i + 1 === n ? 'on' : i + 1 < n ? 'done' : ''}" ${i + 1 === n ? 'aria-current="step"' : ''}><span class="stepno">${i + 1}</span>${l}</li>`).join('')}</ol>`;
-  function itemBlockRaw(o, it) {
+  function itemBlockRaw(o, it, nested) {
     const closed = o.status !== 'open' || it.closed;
     const d = it.description ? `<p class="itemdesc">${esc(it.description)}</p>` : '';   // the GOM's own words; line breaks kept, nothing run
     const meta = `<span class="sub">${it.claimed} claimed${it.payBy ? ` · pay by ${fmtDate(it.payBy)}` : ''}${!it.closed && it.closeDate ? ` · closes ${fmtDate(it.closeDate)}` : ''}</span>${it.closed ? ' <span class="pill dim" data-item-closed>Closed for claims</span>' : ''}`;
@@ -264,15 +289,21 @@
       const count = mine.reduce((s, l) => s + l.qty, 0);
       const multi = mine.some((l) => l.qty > 1);
       const summary = it.members.filter((m) => mine.some((l) => l.member === m.name)).map((m) => { const q = mine.find((l) => l.member === m.name).qty; return q > 1 ? `${q} × ${esc(m.name)}` : esc(m.name); }).join(', ');
+      const tiles = `<div class="opts">${it.members.map((m) => tile(it, m.name, `${priceText(m.price)} · ${it.partsClaimed[m.name] || 0} claimed${closed || !candidateSets(it).length ? '' : ` · <span data-spot>${spotText(openIn(it, m.name))}</span>`}`, closed)).join('')}</div>`;
+      const picked = count ? `<div class="sub" style="margin-top:10px"><strong>Selected:</strong> ${summary} — ${totalText(mine)}</div>
+          <div class="sub"><strong>Where they'll go:</strong> ${placementText(it)} <em>(this can shift if someone else claims first)</em></div>
+          ${count >= 2 ? `<label class="chk" style="margin-top:6px"><input type="checkbox" data-act="together" data-item="${it.id}" ${together[it.id] ? 'checked' : ''}> Keep these together in the same set</label>${multi ? '<div class="sub">With this on, one of each part goes in the same set, then the next one of each in the next set, and so on.</div>' : ''}` : ''}` : '';
+      if (nested) {                                                                                      // one member's section inside the shared card (a set for every member)
+        return `<div class="pairmember" data-pair-member="${it.id}" style="border-top:1px solid var(--line); padding-top:12px; margin-top:12px"><div class="row"><strong>${esc(pairMember(it))}</strong>${meta}</div>
+          ${limitNote(it)}${tiles}${closed || !candidateSets(it).length ? '' : `<details class="spots"><summary class="sub">Where the open spots are</summary>${setGrid(it)}</details>`}${picked}</div>`;
+      }
       return `<div class="card"><div class="row"><div><strong>${esc(it.title)}</strong><div class="sub">${it.wholeSetPrice == null ? 'Price TBC' : `${money(it.wholeSetPrice)} for the whole set`}${it.requiresFullSet ? ' · <strong>every part must be claimed for it to go ahead</strong>' : ''}</div></div>${meta}</div>
         ${d}${limitNote(it)}<p class="sub">Press + on the members you want. Each goes in the first available set with a free space for it, or a new set starts if there isn’t one. You can also choose to keep your members in the same set but this may affect if your claim goes through or not.</p>
         ${it.requiresFullSet ? '' : `<p class="sub" data-set-short-note>If a set is one member short (for example 7 of 8 claimed), it may still go through. If no buyer is found for the remaining member before the payment deadline, its cost is split amongst everyone in the set and the card is raffled to the set.</p>`}
-        <div class="opts">${it.members.map((m) => tile(it, m.name, `${priceText(m.price)} · ${it.partsClaimed[m.name] || 0} claimed${closed || !candidateSets(it).length ? '' : ` · <span data-spot>${spotText(openIn(it, m.name))}</span>`}`, closed)).join('')}</div>
+        ${tiles}
         ${closed ? '' : setGrid(it)}
-        ${closed ? '' : `<div class="btn-row"><button class="secondary" data-act="whole" data-item="${it.id}">Claim the whole set (${it.wholeSetPrice == null ? 'price TBC' : money(it.wholeSetPrice)}, all in one set)</button></div>`}
-        ${count ? `<div class="sub" style="margin-top:10px"><strong>Selected:</strong> ${summary} — ${totalText(mine)}</div>
-          <div class="sub"><strong>Where they'll go:</strong> ${placementText(it)} <em>(this can shift if someone else claims first)</em></div>
-          ${count >= 2 ? `<label class="chk" style="margin-top:6px"><input type="checkbox" data-act="together" data-item="${it.id}" ${together[it.id] ? 'checked' : ''}> Keep these together in the same set</label>${multi ? '<div class="sub">With this on, one of each part goes in the same set, then the next one of each in the next set, and so on.</div>' : ''}` : ''}` : ''}</div>`;
+        ${closed || it.pairGroup ? '' : `<div class="btn-row"><button class="secondary" data-act="whole" data-item="${it.id}">Claim the whole set (${it.wholeSetPrice == null ? 'price TBC' : money(it.wholeSetPrice)}, all in one set)</button></div>`}
+        ${picked}</div>`;
     }
     if (it.type === 'independent') {
       return `<div class="card"><div class="row"><div><strong>${esc(it.title)}</strong></div>${meta}</div>${d}${limitNote(it)}
@@ -295,7 +326,7 @@
       <p class="muted">${esc(o.group)}${o.closeDate ? ` · closes ${fmtDate(o.closeDate)}` : ''}${o.paymentDeadline ? ` · payment due ${fmtDate(o.paymentDeadline)}` : ''}</p>
       ${o.status !== 'open' ? '<div class="msg">This group order has closed, so it can\'t be claimed any more.</div>' : ''}
       ${o.status === 'open' ? stepsHtml(1) : ''}
-      ${o.items.length ? `<div class="itemgrid">${o.items.map((it) => itemBlock(o, it)).join('')}</div>` : '<div class="card"><p class="muted">No items have been added yet.</p></div>'}
+      ${o.items.length ? `<div class="itemgrid">${itemsHtml(o)}</div>` : '<div class="card"><p class="muted">No items have been added yet.</p></div>'}
       ${count() ? `<p><a class="pillbtn" href="#/basket">Review basket (${count()}) · ${totalText()}</a></p>` : ''}
       ${o.acceptsLinks && o.status === 'open' && SITE.linkBox ? SITE.linkBox(o) : ''}`;
     if (o.acceptsLinks && o.status === 'open' && SITE.linkBoxLoad) SITE.linkBoxLoad(o.id);
