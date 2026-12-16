@@ -882,6 +882,8 @@ Nothing to run by hand. Every box card (**Warehouse → Boxes**, in *Boxes being
 - It is refused if every item is set to *No EMS* (or *No customs*) while the box has that total — the money would have nowhere to go.
 
 ### A set for every member (e.g. each member's pouch + photocard)
+**Where it is:** inside **Add item** — pick **A set for every member** from the **Type** list. The form then shows just what applies (title, members, parts and prices, sizes, dates, proxy) and the button reads *Add a set for each member*.
+
 No migration. When a set is really **one small pair per member** — Bang Chan's pouch + Bang Chan's photocard, Lee Know's pouch + Lee Know's photocard — one big set makes the whole thing wait for every part to be claimed. Instead use **Group Orders → open the order → "Add a set for every member"** (under the Add item form):
 - **What it is:** a title, e.g. *Laptop pouch + photocard*.
 - **Members:** comma-separated, or **Use the group's members**. Each gets **their own set**, titled *Bang Chan — Laptop pouch + photocard*.

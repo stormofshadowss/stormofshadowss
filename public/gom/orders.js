@@ -28,13 +28,16 @@
   const TYPES = [
     ['normal', 'Normal item'], ['independent', 'Independent — claim any member, any quantity'],
     ['size', 'Sizes (hoodies, shirts…)'], ['set', 'Member set — one of each part per set'], ['random', 'Random'],
+    ['pair-sets', 'A set for every member — e.g. pouch + photocard for each member (makes one set per member)'],
   ];
   const typeName = Object.fromEntries(TYPES.map(([k, v]) => [k, v.split(' —')[0].split(' (')[0]]));
   const SPLIT = /^(.*\S)\s*=\s*(\d+(?:\.\d{1,2})?)$/;          // a name that already has its price typed into it: 70x110=0.70
   const EXTRA = {
     independent: ['Members — give one its own price like 70x110=0.70', 'Bang Chan, Han, 70x110=0.70, 80x120=0.90'], size: ['Sizes', 'S, M, L, XL'],
     set: ['Parts — give a part its own price like Diary=2', 'Bang Chan, Han, Diary=2, Washi tape=1'],
+    'pair-sets': ['Members — each gets their own set (comma-separated)', 'Bang Chan, Lee Know, …'],
   };
+  const NOT_PAIR = 'pair-sets';                                                    // fields that don't apply when making a set for every member carry data-not="pair-sets"
 
   async function render(el) {
     root = el;
@@ -154,33 +157,25 @@
       <form data-form="new-item" data-id="${o.id}" ${o.isCards ? 'hidden' : ''} style="margin-top:12px"><div class="formgrid">
         <div class="span2"><label>Type</label><select name="type">${TYPES.map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></div>
         <div class="span2"><label>Title</label><input name="title" maxlength="160" required></div>
-        <div><label>Price (£)</label><input name="price" type="number" step="0.01" min="0" required><label class="chk" style="display:flex; margin-top:6px"><input type="checkbox" name="priceTbc" > Price to be confirmed (TBC)</label><div class="sub">Tick TBC if you're hosting before the price is final — people can claim, and you set the price later.</div></div>
-        <div class="full"><label>Description (optional — shown to joiners on the item)</label><textarea name="description" rows="3" maxlength="2000" style="width:100%; padding:10px 12px; border:1.5px solid var(--line); border-radius:8px; font:inherit" placeholder="Contents, size, edition, release notes, anything joiners should know…"></textarea></div>
+        <div data-not="pair-sets"><label>Price (£)</label><input name="price" type="number" step="0.01" min="0" required><label class="chk" style="display:flex; margin-top:6px"><input type="checkbox" name="priceTbc" > Price to be confirmed (TBC)</label><div class="sub">Tick TBC if you're hosting before the price is final — people can claim, and you set the price later.</div></div>
+        <div class="full" data-not="pair-sets"><label>Description (optional — shown to joiners on the item)</label><textarea name="description" rows="3" maxlength="2000" style="width:100%; padding:10px 12px; border:1.5px solid var(--line); border-radius:8px; font:inherit" placeholder="Contents, size, edition, release notes, anything joiners should know…"></textarea></div>
         <div data-only="size,normal,random,independent,set"><label>Size (for postage)</label><select name="sizeBucket"><option>XS</option><option>S</option><option selected>M</option><option>L</option><option>XL</option></select></div>
-        <div data-only="size,normal,random,independent,set"><label>Weight of one (g), optional</label><input name="weightG" type="number" min="1" max="100000" step="1" placeholder="e.g. 120" style="max-width:130px"><div class="sub">If you know it. It carries over to the Warehouse (the box's EMS split) so you don't type it again — you can still change it for one claim there.</div></div>
+        <div data-not="pair-sets" data-only="size,normal,random,independent,set"><label>Weight of one (g), optional</label><input name="weightG" type="number" min="1" max="100000" step="1" placeholder="e.g. 120" style="max-width:130px"><div class="sub">If you know it. It carries over to the Warehouse (the box's EMS split) so you don't type it again — you can still change it for one claim there.</div></div>
         ${dateInput('paymentDeadline', '', "Pay by (blank = the GO's date)")}
         <div>${dateInput('closeDate', '', "Closes (blank = when the group order closes)")}<div class="sub">Claims on this item stop after this day (UK time) — use it when an item closes before the rest of the order.</div></div>
-        <div class="full" data-box-ticks><label class="chk" style="margin:4px 0"><input type="checkbox" name="noEms"> No EMS when boxed</label> <label class="chk" style="margin:4px 0 4px 14px"><input type="checkbox" name="noCustoms"> No customs when boxed</label><div class="sub">For things like free bonus cards: when this goes in a box it carries no share of the EMS or customs (the other items carry it). You can still change it for a particular box in the Warehouse.</div></div>
-        <div class="full"><label class="chk" style="margin:4px 0"><input type="checkbox" name="hidden" > Hide from joiners</label><div class="sub">They can't see it or claim it — only you can add it for people (for example a free bonus photocard).</div></div>
-        <div class="full"><label class="chk" style="margin:4px 0"><input type="checkbox" name="noProxy"> Ordered direct / on hand — not via a proxy</label><div class="sub">Leaves just this item off the Proxy tab's “Log a proxy payment” list.</div></div>
-        <div><label>Purchase limit (blank = none)</label><input name="purchaseLimit" type="number" min="1" max="9999" inputmode="numeric" placeholder="e.g. 5"><div class="sub">At most this many across everyone, first come first served — for a store limit or a bulky item.</div></div>
+        <div class="full" data-not="pair-sets" data-box-ticks><label class="chk" style="margin:4px 0"><input type="checkbox" name="noEms"> No EMS when boxed</label> <label class="chk" style="margin:4px 0 4px 14px"><input type="checkbox" name="noCustoms"> No customs when boxed</label><div class="sub">For things like free bonus cards: when this goes in a box it carries no share of the EMS or customs (the other items carry it). You can still change it for a particular box in the Warehouse.</div></div>
+        <div class="full" data-not="pair-sets"><label class="chk" style="margin:4px 0"><input type="checkbox" name="hidden" > Hide from joiners</label><div class="sub">They can't see it or claim it — only you can add it for people (for example a free bonus photocard).</div></div>
+        <div class="full" data-not="pair-sets"><label class="chk" style="margin:4px 0"><input type="checkbox" name="noProxy"> Ordered direct / on hand — not via a proxy</label><div class="sub">Leaves just this item off the Proxy tab's “Log a proxy payment” list.</div></div>
+        <div data-not="pair-sets"><label>Purchase limit (blank = none)</label><input name="purchaseLimit" type="number" min="1" max="9999" inputmode="numeric" placeholder="e.g. 5"><div class="sub">At most this many across everyone, first come first served — for a store limit or a bulky item.</div></div>
         <div data-limit-scope hidden><label>The limit counts</label><select name="limitScope"><option value="item">The whole item together</option><option value="option">Each member / size separately</option></select></div>
         <div><label>Proxy (blank = the GO's)</label><input name="proxy" list="proxyList" maxlength="80"></div>
         <div class="full" data-extra hidden><label data-extra-label></label><input name="extra"><div class="btn-row" style="margin-top:6px"><button type="button" class="sm secondary" data-act="fill-members">Use the group's members</button></div></div>
+        <div class="full" data-paironly hidden><label>The parts and their prices (comma-separated, Name=price)</label><input name="parts" placeholder="Pouch=8, Photocard=3"><div class="sub">The same for every member's set. A pair needs at least two parts, each with a price. Only that member's own parts depend on each other — so Lee Know's set can go ahead without Bang Chan's.</div></div>
         <div class="full" data-setonly hidden><label class="chk"><input type="checkbox" name="requiresFullSet"> Every part must be claimed — a set that doesn't fill can't go ahead</label></div>
       </div>
       <p class="msg" data-msg hidden></p>
       <div class="btn-row"><button type="submit">Add item</button></div></form></details>
-      <details id="pairSetsBox" class="add-item" style="margin-top:8px" ${o.isCards ? 'hidden' : ''}><summary>Add a set for every member — e.g. each member's pouch + photocard (both needed per member)</summary>
-      <form data-form="pair-sets" data-id="${o.id}" style="margin-top:12px"><p class="sub" style="margin-top:0">Makes one small member set per member, all at once. Each set has the same parts at the same prices, and <strong>only that member's own parts depend on each other</strong> — so Lee Know's set can go ahead without Bang Chan's.</p><div class="formgrid">
-        <div class="span2"><label>What it is (the title)</label><input name="title" maxlength="120" required placeholder="e.g. Laptop pouch + photocard"></div>
-        <div class="full"><label>Members (comma-separated) — each gets their own set</label><input name="extra" required placeholder="Bang Chan, Lee Know, …"><div class="btn-row" style="margin-top:6px"><button type="button" class="sm secondary" data-act="fill-members">Use the group's members</button></div></div>
-        <div class="full"><label>The parts and their prices (comma-separated, Name=price)</label><input name="parts" required placeholder="Pouch=8, Photocard=3"><div class="sub">The same for every member's set. A pair needs at least two parts, each with a price.</div></div>
-        <div class="full"><label class="chk"><input type="checkbox" name="requiresFullSet" checked> Every part must be claimed — a member's set that doesn't fill can't go ahead</label></div>
-        <div><label>Size (for postage)</label><select name="sizeBucket"><option>XS</option><option>S</option><option selected>M</option><option>L</option><option>XL</option></select></div>
-        ${dateInput('paymentDeadline', '', "Pay by (blank = the GO's date)")}<div>${dateInput('closeDate', '', 'Closes (blank = when the group order closes)')}</div>
-        <div><label>Proxy (blank = the GO's)</label><input name="proxy" list="proxyList" maxlength="80"></div>
-      </div><p class="msg" data-msg hidden></p><div class="btn-row"><button type="submit">Add a set for each member</button></div></form></details></div>`;
+</div>`;
   }
 
   // Fixed claimers: regulars who always want a particular member of a set item. Each gets that part reserved in the earliest set that has it free.
@@ -318,7 +313,13 @@
     const extra = EXTRA[type];
     $('[data-extra]', form).hidden = !extra;
     if (extra) { $('[data-extra-label]', form).textContent = extra[0]; form.elements.extra.placeholder = extra[1]; }
-    $('[data-setonly]', form).hidden = type !== 'set';
+    const pair = type === NOT_PAIR, wasPair = form.dataset.pair === '1';
+    $('[data-setonly]', form).hidden = !(type === 'set' || pair);
+    $('[data-paironly]', form).hidden = !pair;
+    $$('[data-not]', form).forEach((el) => { el.hidden = pair; $$('input, select, textarea', el).forEach((i) => { i.disabled = pair; }); });          // what doesn't apply to a set for every member is hidden (and can't block the form)
+    if (pair !== wasPair) form.elements.requiresFullSet.checked = pair;                                                                               // a set for every member starts with "every part must be claimed" ticked
+    form.dataset.pair = pair ? '1' : '0';
+    $('button[type="submit"]', form).textContent = pair ? 'Add a set for each member' : 'Add item';
     $('[data-limit-scope]', form).hidden = !['set', 'independent', 'size'].includes(type);
   }
 
@@ -424,7 +425,7 @@
       if (!r.ok) return showMsg(form, errText(r));
       if (data.newBonusTitle) await render(root);                                                              // the offer just created a bonus item: show it in your items list
       benefitEdit = null; await loadBenefits(); if (benefitOpen) await loadWho(); draw(); GOM.toast('Offer saved.');
-    } else if (kind === 'pair-sets') {
+    } else if (kind === 'new-item' && val(form, 'type') === 'pair-sets') {                                  // a set for every member: one small member set per member, all at once
       let parts; try { parts = parseExtra('set', val(form, 'parts')).members.map((m) => (typeof m === 'string' ? { name: m, price: null } : m)); } catch (err) { return showMsg(form, err.message); }
       if (parts.length < 2 || parts.some((x) => x.price === null)) return showMsg(form, 'Give at least two parts, each with a price — for example Pouch=8, Photocard=3.');
       const members = val(form, 'extra').split(',').map((t) => t.trim()).filter(Boolean); if (!members.length) return showMsg(form, 'Add at least one member.');
