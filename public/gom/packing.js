@@ -7,11 +7,13 @@
   const KEY = 'sos_pack_order_names';
   let showOrders = (() => { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } })();
   let combine = null;       // the "combine with another parcel" panel that is open: { id, candidates, pick, ok }
+  let postage = { uk: [], world: [] }, postageOpen = false;     // the postage options joiners choose from (edited in the box at the top)
   let search = '', searchTimer = null;     // the search box: a parcel number, a person or a tracking number — across every status
 
   async function render(el) {
     root = el;
     const results = await Promise.all(STATES.map(([s]) => api('GET', `/api/admin/packing?status=${s}`)));
+    postage = (await api('GET', '/api/postage-options')).json || postage;
     STATES.forEach(([s], i) => { counts[s] = (results[i].json?.parcels || []).length; });
     parcels = search ? ((await api('GET', `/api/admin/packing?q=${encodeURIComponent(search)}`)).json?.parcels || []) : results[STATES.findIndex(([s]) => s === status)].json?.parcels || [];
     draw();
@@ -134,7 +136,12 @@
     root.innerHTML = `<h1 style="margin:18px 0 10px">Packing</h1>
       <div class="btn-row" style="margin:0 0 12px; align-items:center">${STATES.map(([s, l]) => `<button class="sm ${status === s ? '' : 'secondary'}" data-act="status" data-status="${s}">${l} (${counts[s] ?? 0})</button>`).join('')}<label class="chk" style="margin:0 0 0 auto" title="Shows which group order each item comes from — handy when two group orders have an item with the same name"><input type="checkbox" data-act="toggle-orders" ${showOrders ? 'checked' : ''}> Show group order names</label></div>
       <div class="btn-row" style="margin:0 0 12px; align-items:center"><input id="packSearch" type="search" placeholder="Search parcel #, person or tracking number" value="${esc(search)}" style="max-width:320px">${search ? '<span class="sub" data-search-note>Every parcel matching your search, whatever its status.</span>' : ''}</div>
-      ${parcels.length ? parcels.map(card).join('') : `<div class="card"><p class="muted">${search ? 'No parcel matches that.' : status === 'requested' ? 'The queue is empty.' : status === 'paused' ? 'No requests are paused right now.' : 'Nothing here.'}</p></div>`}`;
+      ${parcels.length ? parcels.map(card).join('') : `<div class="card"><p class="muted">${search ? 'No parcel matches that.' : status === 'requested' ? 'The queue is empty.' : status === 'paused' ? 'No requests are paused right now.' : 'Nothing here.'}</p></div>`}
+      <details data-postage-box class="add-item" style="margin:0 0 12px" ${postageOpen ? 'open' : ''}><summary>Postage options joiners can choose</summary>
+        <form data-form="postage" style="margin-top:12px"><p class="sub" style="margin-top:0">One per line. Joiners see them in two groups when they request shipping. Changing this never changes parcels already requested.</p>
+          <div class="formgrid"><div><label>UK postage</label><textarea name="uk" rows="6" style="width:100%; padding:10px 12px; border:1.5px solid var(--line); border-radius:8px; font:inherit">${esc(postage.uk.join('\n'))}</textarea></div>
+          <div><label>Outside the UK postage</label><textarea name="world" rows="6" style="width:100%; padding:10px 12px; border:1.5px solid var(--line); border-radius:8px; font:inherit">${esc(postage.world.join('\n'))}</textarea><div class="sub">These always start with “WW ” (added for you) — that is how the site asks for a declared value and splits the fees by weight.</div></div></div>
+          <p class="msg" data-msg hidden></p><div class="btn-row"><button type="submit">Save postage options</button></div></form></details>`;
   }
 
   // Reads the two fee boxes of a parcel's form. blank = left alone; returns { values, error }.
@@ -282,6 +289,12 @@
 
   async function onSubmit(e) {
     e.preventDefault();
+    if (e.target.dataset.form === 'postage') {
+      const f = e.target, msg = $('[data-msg]', f), lines = (n) => f.elements[n].value.split('\n').map((x) => x.trim()).filter(Boolean);
+      const r = await api('PUT', '/api/admin/postage-options', { uk: lines('uk'), world: lines('world') });
+      if (!r.ok) { msg.textContent = errText(r); msg.className = 'msg'; msg.hidden = false; return; }
+      postageOpen = false; await render(root); return GOM.toast('Postage options saved.');
+    }
     const form = e.target, id = Number(form.dataset.id);
     const { values, error } = readFees(form);
     if (error) return feeMsg(form, error);

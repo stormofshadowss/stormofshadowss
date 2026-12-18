@@ -1,7 +1,6 @@
 // Delivery details, requesting shipping, and following your parcels.
 (function () {
   const { esc, money, fmtDate, $, errText } = SITE;
-  const METHODS = ['UK Royal Mail Tracked 48', 'UK Royal Mail Tracked 24', 'UK Inpost to Shop', 'UK Inpost to House', 'WW Tracked', 'WW Stamped'];
 
   // ── delivery details ──
   SITE.views.address = async (view) => {
@@ -105,6 +104,8 @@
 
   SITE.views.ship = async (view) => {
     const S = SITE.my, a = S.address, ready = S.readyItems();
+    const po = (await S.api('GET', '/api/postage-options')).json || { uk: [], world: [] };                     // the GOM's own list, in two groups
+    const methodOptions = [['UK postage', po.uk], ['Outside the UK postage', po.world]].filter(([, l]) => l.length).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((x) => `<option>${esc(x)}</option>`).join('')}</optgroup>`).join('');
     const dr = S.handle ? await S.api('GET', '/api/my/defaults') : null;                       // saved bias / Lomo name, used to pre-fill (never forced)
     S.defaults = dr?.ok ? dr.json : { bias: '', lomoName: '' };
     let body;
@@ -117,7 +118,7 @@
       body = `<form class="card" data-form="ship"><h2>Request shipping</h2>
         ${S.parcels.some((p) => p.canAddItems) ? '<p class="sub" data-new-request-note style="margin:0 0 8px">This starts a <strong>new, separate parcel</strong> (its own postage). To put these in the request you already have, use “Add to your existing request” above.</p>' : ''}
         <label>Which items would you like sent?</label>${pickAll(ready.length)}${ready.map((c) => `<label class="chk" style="margin:6px 0"><input type="checkbox" name="claim" value="${c.id}"> ${esc(c.label)} <span class="sub">${esc(c.orderTitle)}${c.storageDeadline ? ` · ${S.storageHtml(c)}` : ''}</span></label>`).join('')}
-        <div class="formgrid" style="margin-top:12px"><div><label>Shipping method (for a price quote)</label><select name="method"><option value="">Choose a method…</option>${METHODS.map((x) => `<option>${esc(x)}</option>`).join('')}</select></div></div>
+        <div class="formgrid" style="margin-top:12px"><div><label>Shipping method (for a price quote)</label><select name="method"><option value="">Choose a method…</option>${methodOptions}</select></div></div>
         <div data-declared hidden style="margin-top:10px"><label>Declared value for customs</label>
           <label class="chk"><input type="radio" name="declaredValue" value="true"> True value</label><label class="chk"><input type="radio" name="declaredValue" value="reduced"> Reduced value</label>
           <div class="sub">Reduced value lowers the customs charge risk but isn't covered for the full amount if the parcel is lost.</div></div>

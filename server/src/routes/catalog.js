@@ -232,6 +232,29 @@ export function catalogRoutes(app, { pool, cfg }) {
     res.json({ ok: true });
   }));
 
+  // Postage options joiners choose from when they request shipping, in two groups. A worldwide name always starts "WW " (that is what makes the site ask for a declared value and split fees by weight),
+  // so it is added if the GOM leaves it off; a UK name can't start with WW. Parcels already requested keep the name they were requested with.
+  app.get('/api/postage-options', requireLogin, wrap(async (req, res) => {
+    const [rows] = await pool.query('SELECT region, name FROM postage_options ORDER BY sort_order, id');
+    res.json({ uk: rows.filter((r) => r.region === 'uk').map((r) => r.name), world: rows.filter((r) => r.region === 'world').map((r) => r.name) });
+  }));
+  app.put('/api/admin/postage-options', requireAdmin, wrap(async (req, res) => {
+    const list = z.array(z.string().trim().max(57, 'Each name can be up to 57 characters.')).max(20, 'Up to 20 in each group.');
+    const b = z.object({ uk: list, world: list }).parse(req.body);
+    const clean = (a) => a.map((x) => x.replace(/\s+/g, ' ')).filter(Boolean);
+    const uk = clean(b.uk), world = clean(b.world).map((x) => (/^ww\b/i.test(x) ? x : `WW ${x}`));
+    if (uk.some((x) => /^ww\b/i.test(x))) throw bad('A name starting with "WW" is a worldwide option — put it in the other group, or rename it.');
+    const all = [...uk, ...world];
+    if (new Set(all.map((x) => x.toLowerCase())).size !== all.length) throw bad('Each postage option can only be listed once.');
+    await withTx(pool, async (conn) => {
+      await conn.query('DELETE FROM postage_options');
+      for (const [i, n] of uk.entries()) await conn.query("INSERT INTO postage_options (region, name, sort_order) VALUES ('uk',?,?)", [n, i]);
+      for (const [i, n] of world.entries()) await conn.query("INSERT INTO postage_options (region, name, sort_order) VALUES ('world',?,?)", [n, i]);
+      await audit(conn, req.account.id, 'postage_options.update');
+    });
+    res.json({ uk, world });
+  }));
+
   const KINDS = ['boy band', 'girl group', 'solo', 'duo'];
   app.patch('/api/admin/groups/:id', requireAdmin, wrap(async (req, res) => {
     const b = z.object({ kind: z.enum(KINDS).nullable() }).parse(req.body);
