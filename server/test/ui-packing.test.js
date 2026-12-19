@@ -38,7 +38,7 @@ test('the queue shows each parcel in order with everything needed to pack it', a
   assert.match(one, /WW Tracked.*declared reduced value/);
   assert.match(one, /Send to\s*Pat One 12 Test Street, Leeds, LS1 1AA Tel: 07700 900123 Email: pk1@x\.com/);
   assert.match(one, /Keyring.*Album/);
-  assert.match(one, /Packing notes: toploader please/); assert.match(one, /Bias \(thank-you card\): Han/);
+  assert.match(one, /Packing notes\s*toploader please/); { const c = card(p, parcel.pk1), n = c.querySelector('[data-packing-notes]'), cl = c.querySelector('[data-checklist]'); assert.ok(n && (cl.compareDocumentPosition(n) & 4), 'the notes are in their own box, after the checklist'); assert.ok(!cl.contains(n)); } assert.match(one, /Bias \(thank-you card\): Han/);
   assert.match(one, /Personalised Lomo: Pat One their delivery name/);
   assert.match(p.text(card(p, parcel.pk2)), /Personalised Lomo: Cara a name they chose/);
   assert.match(p.text(card(p, parcel.pk3)), /#3 in the queue/);
