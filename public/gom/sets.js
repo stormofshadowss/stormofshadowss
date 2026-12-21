@@ -27,6 +27,7 @@
 
   // What can be done with one part: put someone in, or (in a secured set) share its cost and raffle it.
   function partActions(s, p) {
+    if (p.skipped) return s.decision === 'cancelled' ? '' : `<button class="sm secondary" data-act="needed" data-set="${s.id}" data-member="${esc(p.member)}">Needed after all</button>`;
     if (p.handle || s.decision === 'cancelled') return '';
     if (p.raffle?.status === 'pending') {
       const people = [...new Set(s.parts.filter((x) => x.handle).map((x) => x.handle))];
@@ -36,14 +37,14 @@
     if (adding === `${s.id}::${p.member}`) {
       return `<form data-form="assign" data-set="${s.id}" data-member="${esc(p.member)}" class="btn-row" style="margin:0"><input name="handle" placeholder="@handle" style="max-width:160px" autocomplete="off"><button type="submit" class="sm">Add</button><button type="button" class="sm secondary" data-act="cancel-add">Cancel</button><span class="msg" data-msg hidden></span></form>`;
     }
-    return `<button class="sm secondary" data-act="add" data-set="${s.id}" data-member="${esc(p.member)}">Add someone</button>${s.decision === 'secured' ? ` <button class="sm secondary" data-act="split" data-set="${s.id}" data-member="${esc(p.member)}">Split cost &amp; raffle</button>` : ''}`;
+    return `<button class="sm secondary" data-act="add" data-set="${s.id}" data-member="${esc(p.member)}">Add someone</button> <button class="sm secondary" data-act="skip" data-set="${s.id}" data-member="${esc(p.member)}" title="This set doesn't need this member — you add these by hand">Not needed</button>${s.decision === 'secured' ? ` <button class="sm secondary" data-act="split" data-set="${s.id}" data-member="${esc(p.member)}">Split cost &amp; raffle</button>` : ''}`;
   }
 
   // A new request can join a set that is ALREADY secured (it fills an open part). It waits as "requested" until confirmed here.
   const newRequests = (s) => s.decision === 'secured' ? s.parts.filter((p) => p.status === 'requested' && p.claimId).map((p) => p.claimId) : [];
   const confirmNewBtn = (s) => { const ids = newRequests(s); return ids.length ? `<span class="pill warn" data-new-requests>${ids.length} new request${ids.length === 1 ? '' : 's'} waiting</span><button data-act="confirm-new" data-id="${s.id}" data-ids="${ids.join(',')}">Confirm ${ids.length === 1 ? 'it' : `these ${ids.length}`}</button>` : ''; };
   // a little row of dots: one per part — held and confirmed, held and waiting, or open
-  const dots = (s) => `<span class="dots" role="img" aria-label="${s.filled} of ${s.total} parts held">${s.parts.map((p) => `<i class="dot ${p.handle ? (p.status === 'confirmed' ? 'ok' : 'held') : ''}" title="${esc(p.member)}${p.handle ? ` — @${esc(p.handle)}` : ' — open'}"></i>`).join('')}</span>`;
+  const dots = (s) => `<span class="dots" role="img" aria-label="${s.filled} of ${s.total} parts held">${s.parts.filter((p) => !p.skipped).map((p) => `<i class="dot ${p.handle ? (p.status === 'confirmed' ? 'ok' : 'held') : ''}" title="${esc(p.member)}${p.handle ? ` — @${esc(p.handle)}` : ' — open'}"></i>`).join('')}</span>`;
   const statusPill = (s) => {
     if (s.decision === 'secured') return `<span class="pill ok">secured</span>${s.ordered ? '<span class="pill" data-ordered>ordered</span>' : ''}${openCount(s) ? `<span class="pill warn">${openCount(s)} open</span>` : ''}`;
     if (s.decision === 'cancelled') return '<span class="pill dim">cancelled</span>';
@@ -52,7 +53,7 @@
   };
   function setCard(s) {
     const open = openCount(s), blocked = s.decision === 'none' && (s.filled === 0 || (s.requiresFullSet && open > 0) || s.hasTbc || s.hasRequests), isOpenNow = isOpen(s);
-    const missing = s.parts.filter((p) => !p.handle).map((p) => p.member), why = blockReason(s);
+    const missing = s.parts.filter((p) => !p.handle && !p.skipped).map((p) => p.member), why = blockReason(s);
     const quick = s.decision === 'none' ? `<button class="sm" data-act="secure" data-id="${s.id}" ${blocked ? 'disabled' : ''} aria-label="Secure ${esc(s.itemTitle)} — Set ${s.number}">Secure</button><button class="sm secondary" data-act="cancel-set" data-id="${s.id}" aria-label="Cancel ${esc(s.itemTitle)} — Set ${s.number}">Cancel set</button>`
       : s.decision === 'secured' ? `${confirmNewBtn(s)}<button class="sm secondary" data-act="cancel-set" data-id="${s.id}" aria-label="Cancel ${esc(s.itemTitle)} — Set ${s.number}">Cancel set</button>` : '';
     return `<div class="setrow ${isOpenNow ? 'open' : ''}" data-set="${s.id}">
@@ -62,7 +63,7 @@
       ${why ? `<div class="sub setwhy" style="margin:2px 0 0 28px">${why}</div>` : ''}
       ${isOpenNow ? `<div class="setbody"><div class="scroll"><table class="grid" style="margin-top:6px"><thead><tr><th>Part</th><th>Price</th><th>Held by</th><th></th></tr></thead><tbody>
       ${s.parts.map((p) => `<tr data-part="${esc(p.member)}"><td>${esc(p.member)}</td><td>${p.price == null ? '<span class="pill warn">TBC</span>' : money(p.price)}</td>
-        <td>${p.handle ? `@${esc(p.handle)} <span class="pill ${p.status === 'confirmed' ? 'ok' : 'warn'}">${esc(p.status || '')}</span>${p.fixed ? ' <span class="pill">fixed</span>' : ''}${p.cancelAsked ? ' <span class="pill warn" data-cancel-asked>cancel requested</span>' : ''}${p.raffle?.status === 'resolved' ? ' <span class="pill ok">raffle win</span>' : ''}` : p.raffle?.status === 'pending' ? '<span class="pill warn">raffle pending</span>' : '<span class="sub">open</span>'}</td>
+        <td>${p.handle ? `@${esc(p.handle)} <span class="pill ${p.status === 'confirmed' ? 'ok' : 'warn'}">${esc(p.status || '')}</span>${p.fixed ? ' <span class="pill">fixed</span>' : ''}${p.cancelAsked ? ' <span class="pill warn" data-cancel-asked>cancel requested</span>' : ''}${p.raffle?.status === 'resolved' ? ' <span class="pill ok">raffle win</span>' : ''}` : p.skipped ? '<span class="sub" data-skipped>not needed in this set</span>' : p.raffle?.status === 'pending' ? '<span class="pill warn">raffle pending</span>' : '<span class="sub">open</span>'}</td>
         <td>${partActions(s, p)}</td></tr>`).join('')}</tbody></table></div>
       ${s.parts.filter((p) => p.raffle).map((p) => `<div class="sub" style="margin-top:6px">Each person in this set took on about ${money(p.raffle.share)} extra for the unclaimed ${esc(p.member)} part${p.raffle.status === 'pending' ? ' — pick a raffle winner above.' : ' — it was raffled.'}</div>`).join('')}
       ${s.decision === 'secured' && open ? `<div class="sub" style="margin-top:6px">${open} part${open === 1 ? ' is' : 's are'} still open — you can put someone into ${open === 1 ? 'it' : 'them'} above.</div>` : ''}</div>` : ''}</div>`;
@@ -120,6 +121,11 @@
       const r = await api('POST', `/api/admin/fixed-requests/${id}/decline`, {});
       await render(root); GOM.refreshBadges();
       return GOM.toast(r.ok ? 'Declined — nothing changes.' : errText(r), !r.ok);
+    }
+    if (act === 'skip' || act === 'needed') {
+      const r = await api('POST', `/api/admin/sets/${b.dataset.set}/skip`, { member: b.dataset.member, needed: act === 'needed' });
+      await render(root);
+      return GOM.toast(r.ok ? (act === 'skip' ? `${b.dataset.member} is not needed in this set.` : `${b.dataset.member} is needed again.`) : errText(r), !r.ok);
     }
     if (act === 'split') {
       const set = sets.find((x) => x.id === Number(b.dataset.set)), part = set.parts.find((x) => x.member === b.dataset.member);
