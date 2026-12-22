@@ -313,7 +313,7 @@
       return `<div class="card"><div class="row"><div><strong>${esc(it.title)}</strong> <span class="sub">${eachText(it.price)}</span></div>${meta}</div>${d}${limitNote(it)}
         <div class="pills">${it.variants.map((v) => sizePill(it, v, closed)).join('')}</div></div>`;
     }
-    return `<div class="card"><div class="itemrow" style="border:0; padding:0"><div class="grow"><strong>${esc(it.title)}</strong><div class="sub">${eachText(it.price)}</div>${meta}</div>${stepper(it.id, null, null, closed)}</div>${d}${limitNote(it)}</div>`;
+    return `<div class="card"><div class="itemrow" style="border:0; padding:0"><div class="grow"><strong>${esc(it.title)}</strong><div class="sub">${it.isKuji ? `${priceText(it.price)} per pull` : eachText(it.price)}</div>${meta}</div>${stepper(it.id, null, null, closed)}</div>${d}${limitNote(it)}</div>`;
   }
 
   function orderPage(id) {

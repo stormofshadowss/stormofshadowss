@@ -28,6 +28,7 @@
   const TYPES = [
     ['normal', 'Normal item'], ['independent', 'Independent — claim any member, any quantity'],
     ['size', 'Sizes (hoodies, shirts…)'], ['set', 'Member set — one of each part per set'], ['random', 'Random'],
+    ['kuji', 'Kuji pulls — priced per pull; you record what each wins after the draw'],
     ['pair-sets', 'A set for every member — e.g. pouch + photocard for each member (makes one set per member)'],
   ];
   const typeName = Object.fromEntries(TYPES.map(([k, v]) => [k, v.split(' —')[0].split(' (')[0]]));
@@ -170,6 +171,7 @@
         <div data-limit-scope hidden><label>The limit counts</label><select name="limitScope"><option value="item">The whole item together</option><option value="option">Each member / size separately</option></select></div>
         <div><label>Proxy (blank = the GO's)</label><input name="proxy" list="proxyList" maxlength="80"></div>
         <div class="full" data-extra hidden><label data-extra-label></label><input name="extra"><div class="btn-row" style="margin-top:6px"><button type="button" class="sm secondary" data-act="fill-members">Use the group's members</button></div></div>
+        <div class="full" data-kujionly hidden><label>Prize tiers <span class="sub">(optional, comma-separated — suggestions when you record results)</span></label><input name="kujiTiers" maxlength="200" placeholder="A, B, C, D, E, F, G"><label style="margin-top:8px">Last One prize <span class="sub">(optional)</span></label><input name="kujiLastOne" maxlength="160" placeholder="e.g. Last One figure"><div class="sub">The price above is <strong>per pull</strong>. People claim a number of pulls; record the results on the Kuji tab.</div></div>
         <div class="full" data-paironly hidden><label>The parts and their prices (comma-separated, Name=price)</label><input name="parts" placeholder="Pouch=8, Photocard=3"><div class="sub">The same for every member's set. A pair needs at least two parts, each with a price. Only that member's own parts depend on each other — so Lee Know's set can go ahead without Bang Chan's.</div></div>
         <div class="full" data-setonly hidden><label class="chk"><input type="checkbox" name="requiresFullSet"> Every part must be claimed — a set that doesn't fill can't go ahead</label></div>
       </div>
@@ -316,6 +318,7 @@
     const pair = type === NOT_PAIR, wasPair = form.dataset.pair === '1';
     $('[data-setonly]', form).hidden = !(type === 'set' || pair);
     $('[data-paironly]', form).hidden = !pair;
+    $('[data-kujionly]', form).hidden = type !== 'kuji';
     $$('[data-not]', form).forEach((el) => { el.hidden = pair; $$('input, select, textarea', el).forEach((i) => { i.disabled = pair; }); });          // what doesn't apply to a set for every member is hidden (and can't block the form)
     if (pair !== wasPair) form.elements.requiresFullSet.checked = pair;                                                                               // a set for every member starts with "every part must be claimed" ticked
     form.dataset.pair = pair ? '1' : '0';
@@ -436,9 +439,9 @@
       if (!form.elements.priceTbc.checked && val(form, 'price') === '') return showMsg(form, 'Enter a price, or tick "price to be confirmed".');   // an empty box must never become £0.00
       const type = val(form, 'type');
       let extra;
-      try { extra = parseExtra(type, val(form, 'extra')); } catch (err) { return showMsg(form, err.message); }
+      try { extra = type === 'kuji' ? {} : parseExtra(type, val(form, 'extra')); } catch (err) { return showMsg(form, err.message); }
       const body = {
-        type, title: val(form, 'title'), description: val(form, 'description'), ...priceBody(form), sizeBucket: val(form, 'sizeBucket'), weightG: val(form, 'weightG') === '' ? null : Number(val(form, 'weightG')),
+        type: type === 'kuji' ? 'normal' : type, ...(type === 'kuji' ? { kuji: { tiers: val(form, 'kujiTiers'), lastOne: val(form, 'kujiLastOne') } } : {}), title: val(form, 'title'), description: val(form, 'description'), ...priceBody(form), sizeBucket: val(form, 'sizeBucket'), weightG: val(form, 'weightG') === '' ? null : Number(val(form, 'weightG')),
         paymentDeadline: val(form, 'paymentDeadline') || null, closeDate: val(form, 'closeDate') || null, proxy: val(form, 'proxy') || null, ...extra,
         noEms: form.elements.noEms.checked, noCustoms: form.elements.noCustoms.checked, hidden: form.elements.hidden.checked, noProxy: form.elements.noProxy.checked, purchaseLimit: val(form, 'purchaseLimit') === '' ? null : Number(val(form, 'purchaseLimit')), limitScope: ['set', 'independent', 'size'].includes(type) ? val(form, 'limitScope') : 'item',
       };
