@@ -67,3 +67,43 @@ test('SCREEN: the Kuji tab shows the pulls; results are saved from the table; ex
   const over = await app.api('POST', '/api/claims', { handle: u('c'), lines: [{ itemId: made.id, qty: 1 }] }); assert.equal(over.status, 409, 'a fourth is over the stock');
   assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
 });
+
+test('PRIZE LIST: given when the kuji is made (or saved later), tiers follow from it; extras are put up by prize, stock counts down, listing the same prize again adds stock', async () => {
+  const prizes = [{ tier: 'A', name: 'Signed polaroid' }, { tier: 'B', name: 'Hoodie' }, { tier: 'C', name: 'Keyring' }, { tier: 'D', name: 'Bang Chan photocard' }];
+  const { go, item } = await kujiItem({ kuji: { prizes } });
+  let k = (await api('GET', '/api/admin/kuji')).json.items.find((x) => x.id === item); assert.deepEqual(k.prizes, prizes);
+  const bare = await kujiItem({ kuji: {} }); assert.equal((await api('PUT', `/api/admin/kuji/${bare.item}/prizes`, { prizes })).status, 200);
+  k = (await api('GET', '/api/admin/kuji')).json.items.find((x) => x.id === bare.item); assert.deepEqual([k.prizes.length, k.tiers], [4, ['A', 'B', 'C', 'D']], 'tiers come from the prizes');
+  assert.equal((await api('PUT', `/api/admin/kuji/${bare.item}/prizes`, { prizes: [{ tier: '', name: 'x' }] })).status, 400);
+  assert.equal((await api('PUT', `/api/admin/kuji/${item}/prizes`, { prizes }, await joinerSession(app, `${u('kp')}@x.com`, u('kp')))).status, 403);
+  const r = await api('POST', `/api/admin/kuji/${item}/extras`, { rows: [{ tier: 'D', name: 'Bang Chan photocard', qty: 3, price: 4 }, { tier: 'B', name: 'Hoodie', qty: 1, price: 40 }] });
+  assert.equal(r.status, 201, r.text); assert.deepEqual([r.json.made, r.json.added], [2, 0]);
+  const title = (await app.q('SELECT title FROM items WHERE id = ?', [item]))[0].title;
+  let st = (await api('GET', `/api/admin/kuji/${item}/stock`)).json.extras; assert.deepEqual(st.map((x) => [x.prize, x.total, x.claimed, x.left]), [['D: Bang Chan photocard', 3, 0, 3], ['B: Hoodie', 1, 0, 1]]);
+  const card = st[0].itemId; await pull(card, u('cl'), 2); await pull(st[1].itemId, u('cl'), 1);
+  st = (await api('GET', `/api/admin/kuji/${item}/stock`)).json.extras; assert.deepEqual(st.map((x) => x.left), [1, 0], 'claimed ones come off the stock');
+  const again = await api('POST', `/api/admin/kuji/${item}/extras`, { rows: [{ tier: 'D', name: 'Bang Chan photocard', qty: 2, price: 9 }] }); assert.deepEqual([again.json.made, again.json.added], [0, 1], 'same prize: stock added, not a second item');
+  st = (await api('GET', `/api/admin/kuji/${item}/stock`)).json.extras; assert.deepEqual([st.length, st[0].total, st[0].left, st[0].price], [2, 5, 3, 4], 'the listed price is kept');
+  assert.equal((await app.q('SELECT title FROM items WHERE id = ?', [card]))[0].title, `${title} — D: Bang Chan photocard`);
+  assert.equal((await app.q('SELECT is_kuji FROM items WHERE id = ?', [card]))[0].is_kuji, 0, 'an extra is an ordinary item');
+  const plain = (await api('POST', `/api/admin/orders/${go}/items`, { type: 'normal', title: 'Plain x', price: 3 })).json.id;
+  assert.equal((await api('POST', `/api/admin/kuji/${plain}/extras`, { rows: [{ name: 'x', qty: 1, price: 1 }] })).status, 404, 'not a kuji');
+});
+
+test('SCREEN (prize list): save the list on the tab, then record results and list extras by picking; stock table shows what is left', async () => {
+  const { go, item } = await kujiItem({ kuji: { tiers: '' } }); await pull(item, u()); await app.q("UPDATE claims SET status = 'confirmed' WHERE item_id = ?", [item]);
+  const g = await gomPage(app, admin); await sleep(100); await g.settle(); await g.click(g.byText('#tabs button', 'Kuji')); await sleep(300); await g.settle();
+  await g.choose(g.q('#kujiPick'), String(item)); await sleep(200); await g.settle();
+  assert.equal(g.q('tr[data-pull] [data-f="pick"]'), null, 'no list yet: plain inputs');
+  g.q('[data-prizes]').value = 'A: Signed polaroid\nD: Bang Chan photocard\nnot a prize line'; await g.click(g.q('[data-act="save-prizes"]')); await sleep(200); await g.settle();
+  assert.match(g.q('[data-pmsg]').textContent, /Tier: Prize/);
+  g.q('[data-prizes]').value = 'A: Signed polaroid\nD: Bang Chan photocard\nD: Hyunjin photocard'; await g.click(g.q('[data-act="save-prizes"]')); await sleep(400); await g.settle();
+  const pick = g.q('tr[data-pull] [data-f="pick"]'); assert.ok(pick, 'a prize dropdown now'); assert.equal(pick.querySelectorAll('option[value]:not([value=""]):not([value="other"])').length, 3);
+  assert.equal(pick.querySelectorAll('optgroup').length, 2, 'grouped by tier');
+  await g.choose(pick, '2'); await g.click(g.q('[data-act="save-results"]')); await sleep(400); await g.settle();
+  const p = await pulls(item); assert.deepEqual([p[0].tier, p[0].name], ['D', 'Hyunjin photocard']);
+  const ex = g.qa('tr[data-extra]')[0]; await g.choose(ex.querySelector('[data-f="pick"]'), '0'); ex.querySelector('[data-f="qty"]').value = '4'; ex.querySelector('[data-f="price"]').value = '30';
+  await g.click(g.q('[data-act="list-extras"]')); await sleep(500); await g.settle();
+  assert.match(g.q('[data-stock-row]').textContent, /A: Signed polaroid/); assert.match(g.q('[data-stock-total]').textContent, /4 left/);
+  assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
+});

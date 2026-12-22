@@ -10,6 +10,7 @@ import { wrap } from '../lib/http.js';
 import { requireAdmin, requireLogin, audit } from '../auth.js';
 import { withTx, withRollback } from '../db.js';
 import { bad, conflict, notFound } from '../errors.js';
+import { prizeList, parsePrizes, tiersFrom } from '../lib/kuji-prizes.js';
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').nullable().optional();
 const money = z.number().min(0).max(100000).refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'At most 2 decimal places');
@@ -37,7 +38,7 @@ async function loadOrders(pool, whereSql, params, { admin }) {
   if (!orders.length) return [];
   const ids = orders.map((o) => o.id);
   const [items] = await pool.query(
-    `SELECT i.id, i.source_url, i.pair_group, i.is_kuji, i.kuji_tiers, i.kuji_last_one, i.no_ems, i.no_customs, i.no_proxy, (SELECT COUNT(*) FROM item_sets st WHERE st.item_id = i.id AND st.admin_decision <> 'cancelled') AS set_count, i.weight_g, i.order_id, i.item_type, i.title, i.cancelled_at, i.description, i.price, i.price_tbc, i.payment_deadline, i.close_date, i.closed_by_hand, i.requires_full_set, i.purchase_limit, i.limit_scope, i.hidden_from_public, p.name AS proxy_name, im.filename AS image_file, im.width AS image_w, im.height AS image_h
+    `SELECT i.id, i.source_url, i.pair_group, i.is_kuji, i.kuji_tiers, i.kuji_last_one, i.kuji_prizes, i.no_ems, i.no_customs, i.no_proxy, (SELECT COUNT(*) FROM item_sets st WHERE st.item_id = i.id AND st.admin_decision <> 'cancelled') AS set_count, i.weight_g, i.order_id, i.item_type, i.title, i.cancelled_at, i.description, i.price, i.price_tbc, i.payment_deadline, i.close_date, i.closed_by_hand, i.requires_full_set, i.purchase_limit, i.limit_scope, i.hidden_from_public, p.name AS proxy_name, im.filename AS image_file, im.width AS image_w, im.height AS image_h
        FROM items i LEFT JOIN proxies p ON p.id = i.proxy_id LEFT JOIN images im ON im.id = i.image_id WHERE i.order_id IN (?) ${admin ? '' : 'AND i.cancelled_at IS NULL AND i.hidden_from_public = 0'} ORDER BY i.sort_order, i.id`, [ids]);          // hidden items are for the GOM only
   const itemIds = items.map((i) => i.id);
   const [members] = itemIds.length ? await pool.query('SELECT id, item_id, name, price, qty_limit FROM item_members WHERE item_id IN (?) ORDER BY sort_order, id', [itemIds]) : [[]];
@@ -76,7 +77,7 @@ async function loadOrders(pool, whereSql, params, { admin }) {
       // each part carries its effective price: its own if it has one, else the item's
       const parts = members.filter((m) => m.item_id === i.id).map((m) => ({ ...(admin ? { id: m.id, ownPrice: m.price === null || m.price === undefined ? null : Number(m.price), ownLimit: m.qty_limit ?? null } : {}), name: m.name, price: m.price ?? (i.price_tbc ? null : i.price) }));   // null = price still TBC
       return {
-      id: i.id, type: i.item_type, title: i.title, pairGroup: i.pair_group || null, isKuji: !!i.is_kuji, ...(admin && i.is_kuji ? { kujiTiers: i.kuji_tiers || '', kujiLastOne: i.kuji_last_one || '' } : {}), cancelled: !!i.cancelled_at, ...(admin ? { sourceUrl: i.source_url || null, hidden: !!i.hidden_from_public, noEms: !!i.no_ems, noCustoms: !!i.no_customs, noProxy: !!i.no_proxy, setCount: Number(i.set_count), weightG: i.weight_g ?? null } : {}), description: i.description || '', image: imageOut(i.image_file, i.image_w, i.image_h), price: i.price_tbc ? null : i.price, priceTbc: !!i.price_tbc,
+      id: i.id, type: i.item_type, title: i.title, pairGroup: i.pair_group || null, isKuji: !!i.is_kuji, ...(admin && i.is_kuji ? { kujiTiers: i.kuji_tiers || '', kujiLastOne: i.kuji_last_one || '', kujiPrizes: parsePrizes(i.kuji_prizes) } : {}), cancelled: !!i.cancelled_at, ...(admin ? { sourceUrl: i.source_url || null, hidden: !!i.hidden_from_public, noEms: !!i.no_ems, noCustoms: !!i.no_customs, noProxy: !!i.no_proxy, setCount: Number(i.set_count), weightG: i.weight_g ?? null } : {}), description: i.description || '', image: imageOut(i.image_file, i.image_w, i.image_h), price: i.price_tbc ? null : i.price, priceTbc: !!i.price_tbc,
       // an item's own pay-by date wins; otherwise the GO's applies
       payBy: i.payment_deadline || o.payment_deadline,
       // an item can close before the rest of its group order: on a date of its own, or when the GOM closes it by hand
@@ -328,8 +329,8 @@ export function catalogRoutes(app, { pool, cfg }) {
       const proxyId = await proxyIdFor(conn, b.proxy);
       const [[mx]] = await conn.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM items WHERE order_id = ?', [orderId]);            // a new item goes to the end of the list
       const [r] = await conn.query(
-        'INSERT INTO items (order_id, item_type, title, description, price, price_tbc, size_bucket, weight_g, payment_deadline, close_date, proxy_id, requires_full_set, purchase_limit, limit_scope, hidden_from_public, no_ems, no_customs, sort_order, no_proxy, pair_group, is_kuji, kuji_tiers, kuji_last_one) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        [orderId, b.type, b.title, b.description || null, b.priceTbc ? 0 : b.price, b.priceTbc ? 1 : 0, b.sizeBucket || 'M', b.weightG ?? null, b.paymentDeadline || null, b.closeDate || null, proxyId, b.requiresFullSet ? 1 : 0, b.purchaseLimit || null, hasOptions(b.type) && b.limitScope === 'option' ? 'option' : 'item', b.hidden ? 1 : 0, b.noEms ? 1 : 0, b.noCustoms ? 1 : 0, mx.n, b.noProxy ? 1 : 0, b.pairGroup || null, b.kuji ? 1 : 0, b.kuji?.tiers || null, b.kuji?.lastOne || null]);
+        'INSERT INTO items (order_id, item_type, title, description, price, price_tbc, size_bucket, weight_g, payment_deadline, close_date, proxy_id, requires_full_set, purchase_limit, limit_scope, hidden_from_public, no_ems, no_customs, sort_order, no_proxy, pair_group, is_kuji, kuji_tiers, kuji_last_one, kuji_prizes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [orderId, b.type, b.title, b.description || null, b.priceTbc ? 0 : b.price, b.priceTbc ? 1 : 0, b.sizeBucket || 'M', b.weightG ?? null, b.paymentDeadline || null, b.closeDate || null, proxyId, b.requiresFullSet ? 1 : 0, b.purchaseLimit || null, hasOptions(b.type) && b.limitScope === 'option' ? 'option' : 'item', b.hidden ? 1 : 0, b.noEms ? 1 : 0, b.noCustoms ? 1 : 0, mx.n, b.noProxy ? 1 : 0, b.pairGroup || null, b.kuji ? 1 : 0, b.kuji ? (b.kuji.tiers || tiersFrom([], b.kuji.prizes)) || null : null, b.kuji?.lastOne || null, b.kuji?.prizes?.length ? JSON.stringify(b.kuji.prizes) : null]);
       for (const [i, m] of parts.entries()) await conn.query('INSERT INTO item_members (item_id, name, price, sort_order) VALUES (?,?,?,?)', [r.insertId, m.name, m.price, i]);
       for (const [i, v] of (b.variants || []).entries()) await conn.query('INSERT INTO item_variants (item_id, label, sort_order) VALUES (?,?,?)', [r.insertId, v, i]);
       await audit(conn, req.account.id, 'item.create', 'item', r.insertId);
@@ -345,7 +346,7 @@ export function catalogRoutes(app, { pool, cfg }) {
       members: z.array(z.union([z.string().trim().min(1).max(80), z.object({ name: z.string().trim().min(1).max(80), price: money.optional() })])).max(30).optional(),
       requiresFullSet: z.boolean().optional(), variants: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
       sizeBucket: z.enum(['XS', 'S', 'M', 'L', 'XL']).optional(), weightG: z.number().int().min(1).max(100000).nullable().optional(), paymentDeadline: date, closeDate: date, proxy: z.string().trim().max(80).nullable().optional(),
-      kuji: z.object({ tiers: z.string().trim().max(200).optional(), lastOne: z.string().trim().max(160).optional() }).optional(),
+      kuji: z.object({ tiers: z.string().trim().max(200).optional(), lastOne: z.string().trim().max(160).optional(), prizes: prizeList.optional() }).optional(),
       purchaseLimit: z.number().int().min(1).max(9999).nullable().optional(), limitScope: z.enum(['item', 'option']).optional(), hidden: z.boolean().optional(), noEms: z.boolean().optional(), noCustoms: z.boolean().optional(), noProxy: z.boolean().optional(),          // hidden: not shown to joiners, and only the GOM can add claims to it; noEms / noCustoms: carries no EMS / customs when boxed
     }).parse(req.body);
     if (b.kuji && b.type !== 'normal') throw bad('Kuji pulls are an ordinary item priced per pull');
