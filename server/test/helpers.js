@@ -23,6 +23,7 @@ import { importRoutes } from '../src/routes/import.js';
 import { inviteRoutes } from '../src/routes/invites.js';
 import { cancelRequestRoutes } from '../src/routes/cancel-requests.js';
 import { linkRequestRoutes } from '../src/routes/link-requests.js';
+import { sourcingRoutes } from '../src/routes/sourcing.js';
 import { settingsRoutes } from '../src/routes/settings.js';
 import { launchRoutes } from '../src/routes/launch.js';
 import { incomingRoutes } from '../src/routes/incoming.js';
@@ -52,7 +53,7 @@ export async function startApp(overrides = {}) {
   await migrate(cfg, () => {});
   const pool = createPool(cfg);
   const mailer = createMailer(cfg);
-  const app = createApp({ cfg, pool, mailer, extraRoutes: [cardRoutes, catalogRoutes, claimRoutes, meRoutes, adminRoutes, setRoutes, fixedRoutes, boxRoutes, proxyRoutes, shopRoutes, imageRoutes, importRoutes, inviteRoutes, cancelRequestRoutes, linkRequestRoutes, settingsRoutes, launchRoutes, incomingRoutes, claimFixRoutes, peopleDueRoutes, benefitRoutes, archiveRoutes] });
+  const app = createApp({ cfg, pool, mailer, extraRoutes: [cardRoutes, catalogRoutes, claimRoutes, meRoutes, adminRoutes, setRoutes, fixedRoutes, boxRoutes, proxyRoutes, shopRoutes, imageRoutes, importRoutes, inviteRoutes, cancelRequestRoutes, linkRequestRoutes, sourcingRoutes, settingsRoutes, launchRoutes, incomingRoutes, claimFixRoutes, peopleDueRoutes, benefitRoutes, archiveRoutes] });
   const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const cookies = {};

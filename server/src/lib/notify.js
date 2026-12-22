@@ -233,5 +233,17 @@ export function createNotifier({ pool, mailer, cfg }) {
     }
   });
 
-  return { claimsSecured, claimPriceChanged, paymentDecided, itemsReady, sendPauseReminders, orderCancelled, parcelShipped, companionInvited, cancelDecided, sendOverdueReminders, idle: async () => { while (inflight.size) await Promise.allSettled([...inflight]); } };
+  // The GOM answered a sourcing request: found it (with her note, link and price) or couldn't.
+  const sourcingDecided = safe(async (requestId) => {
+    const [[r]] = await pool.query('SELECT id, joiner_id AS joinerId, name, link, status, result_note AS note, result_url AS url, result_price AS price FROM sourcing_requests WHERE id = ?', [requestId]);
+    if (!r || !['found', 'cannot'].includes(r.status)) return;
+    const to = await recipient(r.joinerId, 'sourcingDecided'); if (!to) return;
+    const what = r.name || r.link || 'the item you sent';
+    const body = r.status === 'found'
+      ? `Good news — I've found “${what}”.\n${r.price !== null ? `\nPrice: ${pounds(r.price)}` : ''}${r.url ? `\nLink: ${r.url}` : ''}${r.note ? `\n\n${r.note}` : ''}\n\nYou can see it any time under Sourcing requests: ${myOrders}#/sourcing`
+      : `I'm sorry — I couldn't source “${what}” this time.${r.note ? `\n\n${r.note}` : ''}\n\nYou can see your requests any time under Sourcing requests: ${myOrders}#/sourcing`;
+    await deliver(to.email, r.status === 'found' ? `I found what you asked me to source (@${to.handle})` : `About your sourcing request (@${to.handle})`, `Hi @${to.handle},\n\n${body}`);
+  });
+
+  return { sourcingDecided, claimsSecured, claimPriceChanged, paymentDecided, itemsReady, sendPauseReminders, orderCancelled, parcelShipped, companionInvited, cancelDecided, sendOverdueReminders, idle: async () => { while (inflight.size) await Promise.allSettled([...inflight]); } };
 }

@@ -97,6 +97,7 @@
         ${card('#/ongoing', 'Ongoing orders', `${ongoing.length} item${ongoing.length === 1 ? '' : 's'}${S.parcels.some((p) => p.status === 'shipped') ? ' · a parcel is on its way' : ''}`)}
         ${card('#/completed', 'Completed orders', `${completed.length} received`)}
         ${S.fixed.fixed.length || S.fixed.requests.length ? card('#/fixed', 'Fixed claims', `${S.fixed.fixed.length} standing claim${S.fixed.fixed.length === 1 ? '' : 's'}${S.fixed.fixed.some((x) => x.pending) ? ' · a request is waiting' : ''}`) : ''}
+        ${card('#/sourcing', 'Sourcing requests', 'ask the GOM to find something for you')}
         ${card('#/notifications', 'Email notifications', S.notify.enabled ? 'on' : 'off')}
         ${card('#/address', 'Delivery details', S.address ? `${esc(S.address.fullName)}${S.handles.length > 1 ? ' · one address for all your handles' : ''}` : 'not added yet')}
         ${settingsCard}</div>` : `<div class="cards">${settingsCard}</div>`}
