@@ -94,3 +94,28 @@ test('SCREENS: the joiner sends a request with a photo and sees it; the GOM sees
   const p2 = await openPage(app, '/my.html', { cookies: [j.cookie] }); p2.window.location.hash = '#/sourcing'; await sleep(250); await p2.settle();
   assert.match(p2.text(p2.q(`[data-sr-row="${id}"] [data-sr-result]`)), /Found it\.\s*£9\.50[\s\S]*Found one/); assert.deepEqual(p2.errors, []); p2.close();
 });
+
+test('FOUND → NEW ITEM: pick any group order (a closed one too) or make a new "Sourcing requests" order on the spot; the item is added first; optionally claimed for the requester', async () => {
+  const j = await joiner(); const mk = async (name) => (await api('POST', '/api/my/sourcing', { name }, j.cookie)).json.id;
+  const closed = (await api('POST', '/api/admin/orders', { groupId: w.group, title: `Closed GO ${++N}`, proxy: 'Sam' })).json.id; await api('PATCH', `/api/admin/orders/${closed}`, { status: 'closed' });
+  const a = await mk('Han keyring'), b = await mk('Felix lightstick');
+  const g = await gomPage(app, admin); await sleep(100); await g.settle(); await g.click(g.byText('#tabs button', 'Sourcing')); await sleep(300); await g.settle();
+  const card = (id) => g.q(`[data-sr="${id}"]`);
+  // 1) an existing order that is closed is offered
+  await g.click(card(a).querySelector('[data-act="found"]')); await sleep(80);
+  let ff = card(a).querySelector('form[data-form="found"]'); assert.ok([...ff.elements.orderId.options].some((o) => o.value === String(closed) && /closed/.test(o.textContent)), 'a closed order can be chosen');
+  assert.ok([...ff.elements.orderId.options].some((o) => o.value === 'new'), 'and a new one');
+  await g.choose(ff.elements.orderId, String(closed)); ff.elements.price.value = '8'; ff.elements.note.value = 'ok'; await g.submit(ff); await sleep(500); await g.settle();
+  const items = async (go) => (await api('GET', '/api/admin/orders')).json.orders.find((o) => o.id === go).items;
+  assert.ok((await items(closed)).some((i) => i.title === 'Han keyring' && i.price === 8), 'added to the closed order');
+  // 2) a brand new order + claimed for the requester
+  await g.click(card(b).querySelector('[data-act="found"]')); await sleep(80);
+  ff = card(b).querySelector('form[data-form="found"]'); await g.choose(ff.elements.orderId, 'new');
+  assert.equal(ff.querySelector('[data-new-order]').hidden, false); assert.equal(ff.elements.newOrderTitle.value, 'Sourcing requests');
+  ff.elements.newOrderTitle.value = `Sourcing requests ${N}`; ff.elements.price.value = '15'; ff.elements.note.value = 'found'; ff.elements.claimIt.checked = true; await g.submit(ff); await sleep(700); await g.settle();
+  const made = (await api('GET', '/api/admin/orders')).json.orders.find((o) => o.title === `Sourcing requests ${N}`); assert.ok(made, 'a new group order'); assert.equal(made.groupId, w.group);
+  const it = made.items.find((i) => i.title === 'Felix lightstick'); assert.ok(it);
+  const cl = await app.q("SELECT c.status FROM claims c JOIN joiners jj ON jj.id = c.joiner_id WHERE c.item_id = ? AND jj.instagram_handle = ?", [it.id, j.h]); assert.deepEqual(cl.map((x) => x.status), ['requested'], 'claimed for them, waiting for the GOM\'s OK');
+  assert.ok(!(await api('GET', '/api/admin/sourcing')).json.requests.some((r) => r.id === a || r.id === b), 'both left the waiting list');
+  assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
+});

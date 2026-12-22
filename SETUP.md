@@ -931,3 +931,7 @@ Migration 058. **Make it:** on a group order, **Add item → Type → Kuji pulls
 ## E118 — Kuji prize list and extras stock
 - Give a kuji a **prize list** (one `Tier: Prize` per line) when you add it, or edit it any time on the Kuji tab. Recording results and listing extras then use a dropdown grouped by tier ("Something else…" still lets you type one). Migration 059 adds `items.kuji_prizes` and `items.kuji_parent`.
 - Extras are put up from the Kuji tab (`POST /api/admin/kuji/:id/extras`): each prize is a normal item with a stock limit; listing the same prize again adds to its stock (price kept). The "Extras still unclaimed" table (`GET /api/admin/kuji/:id/stock`) shows listed / claimed / left. Paid pulls are never stock.
+
+## E119 — Sourcing: add the found item to any group order
+- On a sourcing request marked found, "Also add it as a new item" now lists every live group order (closed ones too, marked "(closed)") plus "＋ A new group order…" (name defaults to "Sourcing requests", you choose the artist / group). Next time pick that order from the list.
+- The item (name, your price, note + link in its description) is added first, then the request is marked found, so a failure never leaves it marked found without the item. Optional tick: also add it to the requester's claims (as "requested", waiting for your OK).
