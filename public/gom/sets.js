@@ -1,7 +1,8 @@
 // Sets tab: every member set, who holds each part, and the decisions — secure it, cancel it, or put someone into an open part.
 (function () {
   const { esc, money, api, errText, $, $$ } = GOM;
-  let root = null, orders = [], sets = [], requests = [], adding = null;   // adding: "setId::member" whose inline form is open
+  let root = null, orders = [], sets = [], requests = [], adding = null, ticked = new Map();   // ticked: setId -> Set of claim ids ticked for "secure only these"
+    // adding: "setId::member" whose inline form is open
   const filter = { order: '', decision: 'none', q: '' };                      // decision: none (to decide) | ready | secured | cancelled | all
   const chosen = new Map();                                                   // set id → true/false once you have opened or closed it yourself; otherwise a short list (3 sets or fewer) opens by itself
   const shown = new Map();                                                    // how many sets an item lists before "Show more"
@@ -62,9 +63,10 @@
         <span class="grow"></span>${s.partPrice != null ? `<span class="pill" data-set-price title="Every part of this set costs this, whatever the item's price is now">${money(s.partPrice)} each</span>` : ''}${statusPill(s)}${s.requiresFullSet ? '<span class="pill warn">every part required</span>' : ''}<span class="btn-row" style="margin:0">${quick}</span></div>
       ${why ? `<div class="sub setwhy" style="margin:2px 0 0 28px">${why}</div>` : ''}
       ${isOpenNow ? `<div class="setbody"><div class="scroll"><table class="grid" style="margin-top:6px"><thead><tr><th>Part</th><th>Price</th><th>Held by</th><th></th></tr></thead><tbody>
-      ${s.parts.map((p) => `<tr data-part="${esc(p.member)}"><td>${esc(p.member)}</td><td>${p.price == null ? '<span class="pill warn">TBC</span>' : money(p.price)}</td>
+      ${s.parts.map((p) => `<tr data-part="${esc(p.member)}"><td>${s.decision === 'none' && p.claimId && p.status === 'requested' ? `<label class="chk" style="margin:0"><input type="checkbox" data-act="tick-part" data-id="${s.id}" data-claim="${p.claimId}" ${ticked.get(s.id)?.has(p.claimId) ? 'checked' : ''} aria-label="Secure ${esc(p.member)} now"> ${esc(p.member)}</label>` : esc(p.member)}</td><td>${p.price == null ? '<span class="pill warn">TBC</span>' : money(p.price)}</td>
         <td>${p.handle ? `@${esc(p.handle)} <span class="pill ${p.status === 'confirmed' ? 'ok' : 'warn'}">${esc(p.status || '')}</span>${p.fixed ? ' <span class="pill">fixed</span>' : ''}${p.cancelAsked ? ' <span class="pill warn" data-cancel-asked>cancel requested</span>' : ''}${p.raffle?.status === 'resolved' ? ' <span class="pill ok">raffle win</span>' : ''}` : p.skipped ? '<span class="sub" data-skipped>not needed in this set</span>' : p.raffle?.status === 'pending' ? '<span class="pill warn">raffle pending</span>' : '<span class="sub">open</span>'}</td>
-        <td>${partActions(s, p)}</td></tr>`).join('')}</tbody></table></div>
+        <td>${partActions(s, p)}${s.decision === 'secured' && p.claimId && p.status === 'requested' ? ` <button class="sm" data-act="secure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Secure</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+      ${s.decision === 'none' && (ticked.get(s.id)?.size || 0) > 0 ? `<div class="btn-row" style="margin:8px 0 0"><button class="sm" data-act="secure-ticked" data-id="${s.id}">Secure the ${ticked.get(s.id).size} ticked part${ticked.get(s.id).size === 1 ? '' : 's'} only</button><span class="sub">The others stay in place, in the order they claimed, until you secure them.</span></div>` : s.decision === 'none' && s.parts.some((p) => p.claimId && p.status === 'requested') ? '<div class="sub" style="margin-top:6px" data-tick-hint>Tick parts to secure only those now — the rest keep their place.</div>' : ''}
       ${s.parts.filter((p) => p.raffle).map((p) => `<div class="sub" style="margin-top:6px">Each person in this set took on about ${money(p.raffle.share)} extra for the unclaimed ${esc(p.member)} part${p.raffle.status === 'pending' ? ' — pick a raffle winner above.' : ' — it was raffled.'}</div>`).join('')}
       ${s.decision === 'secured' && open ? `<div class="sub" style="margin-top:6px">${open} part${open === 1 ? ' is' : 's are'} still open — you can put someone into ${open === 1 ? 'it' : 'them'} above.</div>` : ''}</div>` : ''}</div>`;
   }
@@ -170,6 +172,19 @@
       const r = await api('POST', `/api/admin/sets/${id}/secure`, {});
       await render(root); GOM.refreshBadges();
       return GOM.toast(r.ok ? `Secured — ${r.json.secured} claim${r.json.secured === 1 ? '' : 's'} confirmed.` : errText(r), !r.ok);
+    }
+    if (act === 'tick-part') {
+      const set = ticked.get(s.id) || new Set(), cid = Number(b.dataset.claim); if (b.checked) set.add(cid); else set.delete(cid); ticked.set(s.id, set); return draw();
+    }
+    if (act === 'secure-ticked' || act === 'secure-part') {
+      const ids = act === 'secure-part' ? [Number(b.dataset.claim)] : [...(ticked.get(s.id) || [])];
+      const names = ids.map((i) => s.parts.find((p) => p.claimId === i)?.member).filter(Boolean).join(', ');
+      const rest = s.parts.filter((p) => p.claimId && p.status === 'requested' && !ids.includes(p.claimId)).length;
+      const ok = await GOM.confirm(`Secure ${names} in ${s.itemTitle} — Set ${s.number}?\n\n${ids.length === 1 ? 'That claim becomes' : 'Those claims become'} confirmed, and what the ${ids.length === 1 ? 'person owes' : 'people owe'} starts to count (any credit they hold is used first).${act === 'secure-ticked' && rest ? `\n\nThe other ${rest} part${rest === 1 ? '' : 's'} stay${rest === 1 ? 's' : ''} where ${rest === 1 ? 'it is' : 'they are'}, waiting — you can secure ${rest === 1 ? 'it' : 'them'} later.` : ''}`, { ok: 'Secure' });
+      if (!ok) return;
+      const r = act === 'secure-part' ? await api('POST', '/api/admin/claims/secure', { claimIds: ids }) : await api('POST', `/api/admin/sets/${s.id}/secure`, { claimIds: ids });
+      ticked.delete(s.id); await render(root); GOM.refreshBadges();
+      return GOM.toast(r.ok ? `Secured — ${r.json.secured} claim${r.json.secured === 1 ? '' : 's'} confirmed.${r.json.skippedTbc ? ` ${r.json.skippedTbc} left (price still TBC).` : ''}${r.json.skippedCancel ? ` ${r.json.skippedCancel} left (they asked to cancel).` : ''}` : errText(r), !r.ok);
     }
     if (act === 'confirm-new') {
       const ids = b.dataset.ids.split(',').map(Number);

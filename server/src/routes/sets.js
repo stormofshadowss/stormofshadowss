@@ -61,8 +61,11 @@ export function setRoutes(app, { pool, notifier }) {
 
   // Secure a set: its claims become real (confirmed) and what each person owes starts to count.
   // A set that needs every part can't be secured until it's full. Any parts still open stay open.
+  // With `claimIds` only those parts are secured now (e.g. a full set is claimed but only some members could be bought): the set becomes secured, those claims are confirmed, and the rest
+  // stay "requested" in their places — in the order they claimed — until they are secured one by one (Sets tab, or Claims tab) or given up.
   app.post('/api/admin/sets/:id/secure', admin, wrap(async (req, res) => {
     const id = Number(req.params.id);
+    const only = z.object({ claimIds: z.array(z.number().int().positive()).min(1).max(200).optional() }).parse(req.body || {}).claimIds;
     const out = await withTx(pool, async (conn) => {
       await lockItemOfSet(conn, id);
       const [[exists]] = await conn.query('SELECT id FROM item_sets WHERE id = ?', [id]);
@@ -76,6 +79,8 @@ export function setRoutes(app, { pool, notifier }) {
       if (n.filled === 0) throw bad('Nobody has claimed anything in this set yet', 'set_empty');
       if (s.full && n.filled < n.total) throw conflict(`Every part of this set has to be claimed before it can go ahead (${n.filled}/${n.total} so far).`, 'set_incomplete');
       const [claims] = await conn.query("SELECT id, joiner_id, price_tbc FROM claims WHERE set_id = ? AND status = 'requested' FOR UPDATE", [id]);
+      if (only && only.some((x) => !claims.some((c) => c.id === x))) throw bad('Pick parts of this set that are waiting to be secured', 'not_in_set');
+      if (only) claims.splice(0, claims.length, ...claims.filter((c) => only.includes(c.id)));
       const tbc = claims.filter((c) => c.price_tbc).length;
       if (tbc) throw conflict(`This set can't be secured yet — the price of ${tbc} of its parts is still TBC. Set the item's price first.`, 'price_tbc');
       if (claims.length) {
