@@ -28,12 +28,21 @@ export function proxyRoutes(app, { pool }) {
         WHERE i.item_type <> 'set' AND i.cancelled_at IS NULL AND COALESCE(pi.is_self, po.is_self, 0) = 0 AND i.no_proxy = 0 AND go.no_proxy = 0 AND go.is_cards = 0 AND NOT EXISTS (SELECT 1 FROM import_records ir WHERE ir.kind = 'item' AND ir.entity_id = i.id)   -- imported history isn't something to pay a proxy for
         GROUP BY i.id, i.title, go.id, go.title, pi.name, po.name, i.payment_deadline, go.payment_deadline
        HAVING confirmed > covered ORDER BY go.id, i.id`);
+    // a suggested amount per row: the cost price of what it covers (you may pay in another currency — this is only a guide)
+    const COSTSQL = "ROUND(cc.cost / (1 + COALESCE(cc.markup_pct, 0) / 100), 2)";
+    const itemIds = [...new Set([...sets, ...items].map((r) => r.itemId))];
+    const [cl] = itemIds.length ? await pool.query(`SELECT c.id, c.item_id AS itemId, c.set_id AS setId, ${COSTSQL} AS basis FROM claims c JOIN claim_costs cc ON cc.claim_id = c.id AND cc.category = 'initials' WHERE c.item_id IN (?) AND c.status = 'confirmed' ORDER BY c.id`, [itemIds]) : [[]];
+    const [openSets] = sets.length ? await pool.query("SELECT id, item_id AS itemId FROM item_sets WHERE item_id IN (?) AND admin_decision = 'secured' AND included_in_proxy_payment = 0", [sets.map((r) => r.itemId)]) : [[]];
+    const suggest = (r, kind) => {
+      if (kind === 'set') { const ids = new Set(openSets.filter((x) => x.itemId === r.itemId).map((x) => x.id)); return Math.round(cl.filter((c) => c.setId && ids.has(c.setId)).reduce((n, c) => n + Number(c.basis), 0) * 100) / 100; }
+      const own = cl.filter((c) => c.itemId === r.itemId && !c.setId).slice(Number(r.covered || 0)); return Math.round(own.reduce((n, c) => n + Number(c.basis), 0) * 100) / 100;
+    };
     res.json({
       candidates: [
-        ...sets.map((r) => ({ key: `set:${r.itemId}`, kind: 'set', itemId: r.itemId, title: r.title, label: `${r.orderTitle} — ${r.title} — ${r.count} secured set${r.count === 1 ? '' : 's'}`, proxy: r.proxy, deadline: r.deadline, count: r.count, roster: r.roster })),
+        ...sets.map((r) => ({ key: `set:${r.itemId}`, kind: 'set', itemId: r.itemId, title: r.title, label: `${r.orderTitle} — ${r.title} — ${r.count} secured set${r.count === 1 ? '' : 's'}`, proxy: r.proxy, deadline: r.deadline, count: r.count, roster: r.roster, cost: suggest(r, 'set') })),
         ...items.map((r) => {
           const count = r.confirmed - r.covered;            // only the claims not yet paid for
-          return { key: `item:${r.itemId}`, kind: 'item', itemId: r.itemId, title: r.title, count, covered: Number(r.covered), roster: null, proxy: r.proxy, deadline: r.deadline,
+          return { key: `item:${r.itemId}`, kind: 'item', itemId: r.itemId, title: r.title, count, covered: Number(r.covered), roster: null, proxy: r.proxy, deadline: r.deadline, cost: suggest(r, 'item'),
             label: `${r.orderTitle} — ${r.title} — ${count} ${r.covered > 0 ? 'more ' : ''}confirmed claim${count === 1 ? '' : 's'}${r.covered > 0 ? ` (${r.covered} already paid for)` : ''}` };
         }),
       ],
@@ -53,7 +62,7 @@ export function proxyRoutes(app, { pool }) {
   }));
 
   app.post('/api/admin/proxy/payments', admin, wrap(async (req, res) => {
-    const b = z.object({ proxy: z.string().trim().min(1, "Who's the proxy for this payment?").max(80), deadline: date, summary: z.string().trim().max(255).optional(), keys: z.array(z.string().regex(KEY)).min(1, 'Tick which sets/items this payment covers.').max(100), paid: z.boolean().optional() }).parse(req.body);
+    const b = z.object({ proxy: z.string().trim().min(1, "Who's the proxy for this payment?").max(80), deadline: date, summary: z.string().trim().max(255).optional(), keys: z.array(z.string().regex(KEY)).min(1, 'Tick which sets/items this payment covers.').max(100), paid: z.boolean().optional(), amount: z.number().min(0).max(1_000_000).refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'At most 2 decimal places').nullable().optional() }).parse(req.body);
     const wanted = [...new Set(b.keys)].map((k) => { const [, kind, id] = KEY.exec(k); return { kind, id: Number(id) }; }).sort((x, y) => x.id - y.id);
     const out = await withTx(pool, async (conn) => {
       const plan = [];
@@ -79,7 +88,7 @@ export function proxyRoutes(app, { pool }) {
       }
       await conn.query('INSERT IGNORE INTO proxies (name) VALUES (?)', [b.proxy]);
       const [[px]] = await conn.query('SELECT id FROM proxies WHERE name = ?', [b.proxy]);
-      const [pp] = await conn.query('INSERT INTO proxy_payments (proxy_id, deadline, summary, is_paid, paid_at) VALUES (?,?,?,?,?)', [px.id, b.deadline || null, b.summary || `${plan.length} item${plan.length === 1 ? '' : 's'}`, b.paid ? 1 : 0, b.paid ? new Date() : null]);
+      const [pp] = await conn.query('INSERT INTO proxy_payments (proxy_id, deadline, summary, is_paid, paid_at, amount) VALUES (?,?,?,?,?,?)', [px.id, b.deadline || null, b.summary || `${plan.length} item${plan.length === 1 ? '' : 's'}`, b.paid ? 1 : 0, b.paid ? new Date() : null, b.amount ?? null]);
       for (const p of plan) {
         if (p.setIds) {
           for (const sid of p.setIds) await conn.query('INSERT INTO proxy_payment_items (proxy_payment_id, item_id, set_id) VALUES (?,?,?)', [pp.insertId, p.item.id, sid]);
@@ -94,7 +103,7 @@ export function proxyRoutes(app, { pool }) {
 
   app.get('/api/admin/proxy/payments', admin, wrap(async (req, res) => {
     const [pays] = await pool.query(
-      `SELECT pp.id, p.name AS proxy, pp.deadline, pp.summary, pp.is_paid AS paid, pp.created_at AS createdAt,
+      `SELECT pp.id, p.name AS proxy, pp.deadline, pp.summary, pp.amount, pp.is_paid AS paid, pp.created_at AS createdAt,
               (pp.is_paid = 0 AND pp.deadline IS NOT NULL AND pp.deadline < CURDATE()) AS overdue, IF(pp.deadline IS NULL, NULL, DATEDIFF(CURDATE(), pp.deadline)) AS daysFromDeadline
          FROM proxy_payments pp JOIN proxies p ON p.id = pp.proxy_id ORDER BY pp.id DESC LIMIT 500`);
     const [rows] = pays.length ? await pool.query(
@@ -103,7 +112,7 @@ export function proxyRoutes(app, { pool }) {
         WHERE ppi.proxy_payment_id IN (?) GROUP BY ppi.proxy_payment_id, i.id, i.title, go.title ORDER BY i.id`, [pays.map((x) => x.id)]) : [[]];
     const q = String(req.query.q || '').trim().toLowerCase();
     let list = pays.map((x) => ({
-      ...x, paid: !!x.paid, overdue: !!x.overdue, daysOverdue: x.overdue ? x.daysFromDeadline : 0,
+      ...x, amount: x.amount === null ? null : Number(x.amount), paid: !!x.paid, overdue: !!x.overdue, daysOverdue: x.overdue ? x.daysFromDeadline : 0,
       items: rows.filter((r) => r.pid === x.id).map((r) => ({ itemId: r.itemId, label: `${r.orderTitle} — ${r.title}${r.sets ? ` — ${r.sets} set${r.sets === 1 ? '' : 's'}` : r.claims ? ` — ${r.claims} claim${Number(r.claims) === 1 ? '' : 's'}` : ''}` })),
     })).map(({ daysFromDeadline, ...rest }) => rest);
     if (q) list = list.filter((x) => [x.proxy, x.summary || '', ...x.items.map((i) => i.label)].join(' ').toLowerCase().includes(q));
@@ -123,11 +132,12 @@ export function proxyRoutes(app, { pool }) {
   }));
 
   app.patch('/api/admin/proxy/payments/:id', admin, wrap(async (req, res) => {
-    const b = z.object({ paid: z.boolean().optional(), deadline: date, summary: z.string().trim().max(255).optional() }).parse(req.body);
+    const b = z.object({ paid: z.boolean().optional(), deadline: date, summary: z.string().trim().max(255).optional(), amount: z.number().min(0).max(1_000_000).refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'At most 2 decimal places').nullable().optional() }).parse(req.body);
     const sets = [], vals = [];
     if (b.paid !== undefined) { sets.push('is_paid = ?'); vals.push(b.paid ? 1 : 0); sets.push(b.paid ? 'paid_at = COALESCE(paid_at, NOW(3))' : 'paid_at = NULL'); }          // paid_at: how long since you paid, for the "Ordered from" history
     if (b.deadline !== undefined) { sets.push('deadline = ?'); vals.push(b.deadline); }
     if (b.summary !== undefined) { sets.push('summary = ?'); vals.push(b.summary || null); }
+    if (b.amount !== undefined) { sets.push('amount = ?'); vals.push(b.amount); }
     if (!sets.length) throw bad('Nothing to change');
     const [r] = await pool.query(`UPDATE proxy_payments SET ${sets.join(', ')} WHERE id = ?`, [...vals, Number(req.params.id)]);
     if (r.affectedRows !== 1) throw notFound('No such proxy payment');

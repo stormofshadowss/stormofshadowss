@@ -15,7 +15,7 @@ const money = z.number().min(0).max(100000).refine((v) => Math.abs(v * 100 - Mat
 export const MAX_BOX_ITEMS = 1000;
 const TOO_MANY = `A box can hold at most ${MAX_BOX_ITEMS} items — split it into two boxes.`;
 const ids = z.array(z.number().int().positive()).min(1).max(MAX_BOX_ITEMS, TOO_MANY);
-const PRICE = "(SELECT cost FROM claim_costs WHERE claim_id = c.id AND category = 'initials')";
+const PRICE = "(SELECT ROUND(cost / (1 + COALESCE(markup_pct, 0) / 100), 2) FROM claim_costs WHERE claim_id = c.id AND category = 'initials')";          // the goods' real value (cost price), for customs
 
 export function boxRoutes(app, { pool }) {
   const admin = [requireAdmin];
@@ -71,8 +71,8 @@ export function boxRoutes(app, { pool }) {
         [b.trackingId || null, b.emsTotal || 0, b.customsTotal || 0, b.totalWeightG || null, 'shipping_requested']);
       for (const [i, it] of items.entries()) {
         await conn.query('INSERT INTO box_items (box_id, claim_id, weight_used_g, ems_share, customs_share, ems_excluded, customs_excluded) VALUES (?,?,?,?,?,?,?)', [box.insertId, it.id, Math.round(s.weights[it.id]), s.emsShares[i], s.customsShares[i], it.noEms ? 1 : 0, it.noCustoms ? 1 : 0]);        // what was used is remembered, so customs added later is split the same way
-        await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'ems'", [s.emsShares[i], it.id]);
-        if (s.customsShares[i] > 0) await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'customs'", [s.customsShares[i], it.id]);
+        await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ? * (1 + COALESCE(markup_pct, 0) / 100), 2) WHERE claim_id = ? AND category = 'ems'", [s.emsShares[i], it.id]);
+        if (s.customsShares[i] > 0) await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ? * (1 + COALESCE(markup_pct, 0) / 100), 2) WHERE claim_id = ? AND category = 'customs'", [s.customsShares[i], it.id]);
         if (s.emsShares[i] > 0) await stampFeeDue(conn, it.id, 'ems', b.dueDate);
         if (s.customsShares[i] > 0) await stampFeeDue(conn, it.id, 'customs', b.dueDate);
         await conn.query("UPDATE claims SET pipeline = 'shipping requested', box_id = ? WHERE id = ?", [box.insertId, it.id]);
@@ -177,7 +177,7 @@ export function boxRoutes(app, { pool }) {
       const shares = splitAmount(emsTotal, weights);
       for (const [i, it] of items.entries()) {
         const delta = round2(shares[i] - Number(it.old));
-        if (delta > 0) await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'ems'", [delta, it.id]);
+        if (delta > 0) await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ? * (1 + COALESCE(markup_pct, 0) / 100), 2) WHERE claim_id = ? AND category = 'ems'", [delta, it.id]);
         if (shares[i] > 0 && (delta > 0 || emsDue)) await stampFeeDue(conn, it.id, 'ems', emsDue);
         if (delta < 0) await reduceCost(conn, it.joinerId, it.id, 'ems', -delta, 'EMS reduced', 'EMS correction');
         await conn.query('UPDATE box_items SET ems_share = ? WHERE box_id = ? AND claim_id = ?', [shares[i], id, it.id]);
@@ -205,7 +205,7 @@ export function boxRoutes(app, { pool }) {
       const shares = splitCustoms(items.map((i) => ({ ...i, noCustoms: !!i.noCustoms })), customsTotal);          // the same rule as when the box was made (items that carry no customs stay at nothing)
       for (const [i, it] of items.entries()) {
         const delta = round2(shares[i] - it.old);
-        if (delta > 0) await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'customs'", [delta, it.id]);
+        if (delta > 0) await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ? * (1 + COALESCE(markup_pct, 0) / 100), 2) WHERE claim_id = ? AND category = 'customs'", [delta, it.id]);
         if (shares[i] > 0 && (delta > 0 || customsDue)) await stampFeeDue(conn, it.id, 'customs', customsDue);
         if (delta < 0) await reduceCost(conn, it.joinerId, it.id, 'customs', -delta, 'Customs reduced', 'Customs correction');   // paid beyond the new figure becomes credit
         await conn.query('UPDATE box_items SET customs_share = ? WHERE box_id = ? AND claim_id = ?', [shares[i], id, it.id]);
@@ -242,7 +242,7 @@ export function boxRoutes(app, { pool }) {
       for (const [i, it] of items.entries()) {
         for (const [cat, shares, old, label] of [['ems', emsShares, it.oldEms, 'EMS'], ['customs', customsShares, it.oldCustoms, 'Customs']]) {
           const delta = round2(shares[i] - Number(old));
-          if (delta > 0) { await conn.query('UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = ?', [delta, it.id, cat]); await stampFeeDue(conn, it.id, cat, null); }
+          if (delta > 0) { await conn.query('UPDATE claim_costs SET cost = ROUND(cost + ? * (1 + COALESCE(markup_pct, 0) / 100), 2) WHERE claim_id = ? AND category = ?', [delta, it.id, cat]); await stampFeeDue(conn, it.id, cat, null); }
           if (delta < 0) await reduceCost(conn, it.joinerId, it.id, cat, -delta, `${label} re-shared`, `${label} correction`);
         }
         await conn.query('UPDATE box_items SET weight_used_g = ?, ems_share = ?, customs_share = ?, ems_excluded = ?, customs_excluded = ? WHERE box_id = ? AND claim_id = ?', [Math.round(it.w), emsShares[i], customsShares[i], it.noEms ? 1 : 0, it.noCustoms ? 1 : 0, id, it.id]);

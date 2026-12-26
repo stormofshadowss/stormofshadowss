@@ -3,7 +3,7 @@
 (function () {
   const { esc, money, fmtDate, $, $$, api, errText, normalizeHandle, store } = SITE;
   const MAX_QTY = 20;
-  let orders = [], shopItems = [], shopGroups = [], shopGroup = null, loaded = false;       // shopGroup: the artist filter on the Shop page (null = all, an artist's id, or 'other')
+  let notice = null, orders = [], shopItems = [], shopGroups = [], shopGroup = null, loaded = false;       // shopGroup: the artist filter on the Shop page (null = all, an artist's id, or 'other')
   let basket = store.sget('sos_basket', []);   // [{ key, itemId, orderTitle, title, label, price, qty, member, variant }]
   let together = store.sget('sos_together', {});  // { itemId: true } — "keep these together in the same set"
   let done = null;                              // result of the last submit, shown as the confirmation page
@@ -91,7 +91,7 @@
 
   async function load() {
     const [r, s, cd] = await Promise.all([api('GET', '/api/orders'), api('GET', '/api/shop'), api('GET', '/api/cards')]);
-    orders = r.json?.orders || []; shopItems = s.json?.items || []; shopGroups = s.json?.groups || []; loaded = true;
+    notice = r.json?.notice || null; orders = r.json?.orders || []; shopItems = s.json?.items || []; shopGroups = s.json?.groups || []; loaded = true;
     SITE.cardsData = cd.json || { groups: [], bundles: [] };                       // the open photocard bundles (the Cards pages, site/cards.js)
     // forget basket lines for things that no longer exist or whose order has closed; shop lines are trimmed to what's still in stock
     const live = new Map(orders.filter((o) => o.status === 'open').flatMap((o) => o.items.filter((i) => !i.closed).map((i) => [i.id, i])));
@@ -371,6 +371,7 @@
   async function route() {
     await routePage();                                                                                           // the home page draws asynchronously — wait for it, or it would wipe the reminder
     const h = location.hash || '#/';
+    if (loaded && notice && h !== '#/done') view.insertAdjacentHTML('afterbegin', `<p class="sub" data-price-notice style="margin:0 0 12px">${esc(notice)}</p>`);          // the price notice (only if the GOM has switched it on)
     if (loaded && h !== '#/done') { const banner = recentBanner(); if (banner) view.insertAdjacentHTML('afterbegin', banner); }       // "your claim went through" stays in view while they might still wonder
   }
   function routePage() {

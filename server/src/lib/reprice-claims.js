@@ -1,6 +1,7 @@
 import { bad, notFound, conflict } from '../errors.js';
 import { lockJoiner, setCost, sweepCredit } from './ledger.js';
 import { round2 } from './money.js';
+import { withMarkup } from './markup.js';
 
 const gbp = (n) => `£${Number(n).toFixed(2)}`;
 
@@ -13,7 +14,7 @@ export async function changeClaimPrices(conn, { claimIds, mode, amount }) {
   const [who] = await conn.query('SELECT DISTINCT joiner_id FROM claims WHERE id IN (?) ORDER BY joiner_id', [ids]);
   for (const { joiner_id } of who) await lockJoiner(conn, joiner_id);                                        // the people first, lowest id first — the order every money flow uses
   const [rows] = await conn.query(
-    `SELECT c.id, c.joiner_id AS joinerId, c.label, c.status, c.pipeline, c.price_tbc AS tbc, j.instagram_handle AS handle, cc.cost, cc.paid
+    `SELECT c.id, c.joiner_id AS joinerId, c.label, c.status, c.pipeline, c.price_tbc AS tbc, j.instagram_handle AS handle, cc.cost, cc.paid, cc.markup_pct AS pct, cc.markup_pct AS pct
        FROM claims c JOIN joiners j ON j.id = c.joiner_id JOIN claim_costs cc ON cc.claim_id = c.id AND cc.category = 'initials' WHERE c.id IN (?) ORDER BY c.id FOR UPDATE`, [ids]);
   if (rows.length !== ids.length) throw notFound("One of those claims doesn't exist");
   const cancelled = rows.filter((r) => r.status === 'cancelled'); if (cancelled.length) throw conflict(`Cancelled claims can't be re-priced: ${cancelled.slice(0, 3).map((r) => `@${r.handle} — ${r.label}`).join(', ')}${cancelled.length > 3 ? '…' : ''}`, 'claim_cancelled');
@@ -21,7 +22,7 @@ export async function changeClaimPrices(conn, { claimIds, mode, amount }) {
   for (const r of rows) {
     const from = Number(r.cost), paid = Number(r.paid);
     if (mode === 'adjust' && r.tbc) throw bad(`“${r.label}” (@${r.handle}) is still price TBC, so there's no price to add to — use “Set a new price” for those.`, 'tbc_claim');
-    const to = mode === 'set' ? round2(amount) : round2(from + amount);
+    const to = mode === 'set' ? (r.tbc ? withMarkup(amount, r.pct) : round2(amount)) : round2(from + amount);          // a TBC claim being priced gets the item's price plus its markup; an explicit change is the amount as typed
     if (to < 0) throw bad(`That would take “${r.label}” (@${r.handle}) below £0 (it is ${gbp(from)} now).`, 'negative_price');
     if (to === from && !(mode === 'set' && r.tbc)) { unchanged += 1; continue; }
     await setCost(conn, r.id, 'initials', { cost: to }, 'Price change');                                       // anything paid beyond the new cost becomes credit

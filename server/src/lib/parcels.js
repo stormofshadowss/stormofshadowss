@@ -67,7 +67,7 @@ export async function applyFee(conn, parcelId, fee, total, dueDate = null) {    
   for (const it of items) {
     const share = newShare.get(it.claim_id), owner = ownerOf.get(it.claim_id), delta = round2(share - it.share);
     if (delta > 0) {
-      await conn.query('UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = ?', [delta, it.claim_id, fee]);
+      await conn.query('UPDATE claim_costs SET cost = ROUND(cost + ? * (1 + COALESCE(markup_pct, 0) / 100), 2) WHERE claim_id = ? AND category = ?', [delta, it.claim_id, fee]);
     } else if (delta < 0) {
       // the figure came down: anything already paid beyond the new amount goes to credit
       await reduceCost(conn, owner, it.claim_id, fee, -delta, `${f.reason} reduced`, `${f.reason} correction`);

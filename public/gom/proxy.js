@@ -23,6 +23,7 @@
         <div><label for="pxName">Proxy</label><input id="pxName" list="pxNames" maxlength="80" autocomplete="off"><datalist id="pxNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div>
         <div><label for="pxDeadline">Pay by</label><input id="pxDeadline" type="date"></div>
         <div class="span2"><label for="pxSummary">Summary</label><div class="btn-row" style="margin:0"><input id="pxSummary" maxlength="255" style="flex:1" placeholder="e.g. Run It photobooks — 3 OT8 sets + 2 other items"><button type="button" class="sm secondary" data-act="suggest">Suggest</button></div></div>
+        <div><label for="pxAmount">Amount paid / to pay (£)</label><input id="pxAmount" type="number" step="0.01" min="0" style="width:140px"><div class="sub" id="pxAmountHint" hidden></div></div>
         <div class="span2"><label class="chk"><input type="checkbox" id="pxPaid"> Already paid</label></div></div>
       <div class="btn-row"><button data-act="save">Save</button><span class="msg" id="pxMsg" hidden></span></div></div>`;
   }
@@ -31,6 +32,7 @@
     return `<div class="card" data-pay="${p.id}" style="background:var(--paper)"><div class="row"><div><strong>${esc(p.proxy)}</strong> — ${esc(p.summary || '')}
         ${p.overdue ? ` <span class="pill warn">${p.daysOverdue} day${p.daysOverdue === 1 ? '' : 's'} overdue</span>` : ''}
         <div class="sub">${p.deadline ? `Due ${fmtDate(p.deadline)}` : 'No pay-by date'}</div>
+        <div class="sub" style="margin-top:4px">Amount £ <input type="number" step="0.01" min="0" data-act="amount" data-id="${p.id}" value="${p.amount ?? ''}" placeholder="not entered" style="width:110px"></div>
         <div class="sub" style="margin-top:4px">${p.items.map((i) => esc(i.label)).join(' · ')}</div></div>
       <div class="btn-row" style="margin:0; align-items:center"><label class="chk"><input type="checkbox" data-act="paid" data-id="${p.id}" ${p.paid ? 'checked' : ''}> Paid</label><button class="sm secondary" data-act="remove" data-id="${p.id}">Remove</button></div></div></div>`;
   }
@@ -68,10 +70,12 @@
     ${proxyList.map((x) => `<label class="chk" style="display:flex; margin:6px 0"><input type="checkbox" data-proxy-self="${x.id}" ${x.isSelf ? 'checked' : ''}> ${esc(x.name)} — this is me</label>`).join('')}</details>`; };
   function draw() {
     { const d = $('#proxyMe', root); if (d) meOpen = d.open; }                                              // remember whether it was open or folded across redraws
-    const keep = { name: val('pxName'), deadline: val('pxDeadline'), summary: val('pxSummary'), paid: ($('#pxPaid', root) || {}).checked };
+    const keep = { name: val('pxName'), deadline: val('pxDeadline'), summary: val('pxSummary'), amount: val('pxAmount'), paid: ($('#pxPaid', root) || {}).checked };
     root.innerHTML = `<h1 style="margin:18px 0 10px">Proxy</h1>${viewSwitch()}${view === 'history' ? historyCard() : `${meCard()}${logCard()}${hiddenCard()}${listCard()}`}`;
-    if ($('#pxName', root)) { $('#pxName', root).value = keep.name; $('#pxDeadline', root).value = keep.deadline; $('#pxSummary', root).value = keep.summary; $('#pxPaid', root).checked = !!keep.paid; }
+    if ($('#pxName', root)) { $('#pxName', root).value = keep.name; $('#pxDeadline', root).value = keep.deadline; $('#pxSummary', root).value = keep.summary; $('#pxAmount', root).value = keep.amount; $('#pxPaid', root).checked = !!keep.paid; hint(); }
   }
+  // a guide for the amount: the cost price of everything ticked (in £; the proxy may charge in another currency, so type what you actually pay)
+  const hint = () => { const h = $('#pxAmountHint', root); if (!h) return; const n = cands.filter((c) => selected.has(c.key)).reduce((a, c) => a + (c.cost || 0), 0); h.hidden = !selected.size; h.textContent = selected.size ? `The ticked items come to £${n.toFixed(2)} at cost price.` : ''; };
   const msg = (t, ok) => { const m = $('#pxMsg', root); m.textContent = t; m.className = `msg${ok ? ' ok' : ''}`; m.hidden = false; };
 
   async function onClick(e) {
@@ -92,10 +96,10 @@
       $('#pxSummary', root).value = parts.join(' + ');
     }
     if (act === 'save') {
-      const r = await api('POST', '/api/admin/proxy/payments', { proxy: val('pxName'), deadline: val('pxDeadline') || null, summary: val('pxSummary'), keys: [...selected], paid: !!$('#pxPaid', root).checked });
+      const r = await api('POST', '/api/admin/proxy/payments', { proxy: val('pxName'), deadline: val('pxDeadline') || null, summary: val('pxSummary'), keys: [...selected], paid: !!$('#pxPaid', root).checked, amount: val('pxAmount') === '' ? null : Number(val('pxAmount')) });
       if (!r.ok) return msg(errText(r));
       const proxy = val('pxName'), deadline = val('pxDeadline');
-      selected.clear(); ['pxName', 'pxDeadline', 'pxSummary'].forEach((i) => { $(`#${i}`, root).value = ''; }); $('#pxPaid', root).checked = false;
+      selected.clear(); ['pxName', 'pxDeadline', 'pxSummary', 'pxAmount'].forEach((i) => { $(`#${i}`, root).value = ''; }); $('#pxPaid', root).checked = false;
       await render(root); GOM.refreshBadges();
       msg(`Saved — ${proxy}${deadline ? `, due ${fmtDate(deadline)}` : ''}.`, true);
     }
@@ -122,6 +126,11 @@
       if (rows.length && proxies.length === 1) $('#pxName', root).value = proxies[0];            // everything ticked shares a proxy: fill it in
       const dates = rows.map((c) => c.deadline).filter(Boolean).sort();
       if (dates.length) $('#pxDeadline', root).value = dates[0];                                  // the earliest pay-by, so nothing slips past its own date
+      hint();
+    }
+    if (t.dataset.act === 'amount') {
+      const r = await api('PATCH', `/api/admin/proxy/payments/${t.dataset.id}`, { amount: t.value === '' ? null : Number(t.value) });
+      if (!r.ok) { GOM.toast(errText(r), true); return render(root); } return GOM.toast('Amount saved.');
     }
     if (t.dataset.act === 'paid') {
       const r = await api('PATCH', `/api/admin/proxy/payments/${t.dataset.id}`, { paid: t.checked });

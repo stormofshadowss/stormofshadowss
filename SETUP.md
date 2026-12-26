@@ -935,3 +935,25 @@ Migration 058. **Make it:** on a group order, **Add item → Type → Kuji pulls
 ## E119 — Sourcing: add the found item to any group order
 - On a sourcing request marked found, "Also add it as a new item" now lists every live group order (closed ones too, marked "(closed)") plus "＋ A new group order…" (name defaults to "Sourcing requests", you choose the artist / group). Next time pick that order from the list.
 - The item (name, your price, note + link in its description) is added first, then the request is marked found, so a failure never leaves it marked found without the item. Optional tick: also add it to the requester's claims (as "requested", waiting for your OK).
+
+## E120 — Markup (off by default) — stage 1 of the sole-trader tools
+- **Finance tab → Markup:** a percentage and an on/off switch (off until you switch it on). Enter items at what they cost YOU; with markup on, joiners see and pay cost + % as one price (rounded per unit to the penny).
+- Each claim remembers the percentage it was charged at (`claim_costs.markup_pct`, migration 060), so changing the percentage or switching markup off never alters claims already made; claims made while it was off stay at plain price. A listing price change re-prices requested claims using each claim's own percentage.
+- **Exemptions:** Finance tab → "People who don't pay the markup" (by handle) — they see and pay plain prices from then on. A group order's Edit form has "Markup on this order": follow the site setting / none / its own percentage.
+- Never marked up: shipping/EMS/customs/packing fees, the Shop, card orders. Customs shares use the cost price (not the marked-up price). Proxies are always owed the cost price (worked back from the charge with `costPrice()` in `lib/markup.js`).
+- Migration 060: `claim_costs.markup_pct`, `joiners.markup_exempt`, `group_orders.markup_mode/markup_pct`. Settings live in `gom_settings` (`markup_enabled`, `markup_pct`).
+
+## E121 — Finance dashboard, money-out records, downloads (stage 2 and 3 of the sole-trader tools)
+- **Finance tab** (top of the page): tiles for *Held for proxies*, *Owed to proxies* (at COST price), *Still to be paid by joiners* (items / fees), *Joiner credit you hold* and *Your margin so far*. They cover item money only; shipping/customs fees are shown as owed. Coverage by proxy payments works oldest-claim-first, like the "Ordered from" history; only a payment marked **Paid** counts.
+- **Money-out records** (migration 061): an **amount (£)** on each proxy payment (Proxy tab; suggested at cost price), a **fee** on each payment received (Finance → Payment fees), the **postage cost** of each shipped parcel against what was charged (Finance → Postage costs), and an **Expenses** log (Finance → Expenses).
+- **Bank check:** type an opening balance and its date once; the site adds payments received (less fees) and takes off proxy payments, expenses and postage since, and compares with the balance you type. A badge appears on the Finance tab if you haven't checked for over a month (only once the check is set up). Refunds of credit paid back aren't tracked — record them as an expense.
+- **Downloads** (Finance → Downloads, by date or tax year): summary, payments received, paid to proxies, claims and markup, credit and tips, expenses, postage — CSV, formula-safe.
+- **Joiner notice about the service charge:** off by default. Tick it in Finance → Markup (and markup must be on); exempt people never see it.
+
+## E122 — Refunds of credit, and the markup on fees
+- **Finance → Refunds of credit:** when you pay someone back credit they had on the site, record it (handle, amount, date, how). It comes off their credit balance (never more than they have unspent), counts as money out in the bank check, and appears in the downloads (`refunds` + the summary). "Undo" puts the credit back. Migration 062.
+- **Fees as well (off by default):** Finance → Markup → "Add it to shipping, EMS, customs and packing fees as well". Applies to claims made from then on: their fee lines carry the claim's percentage, every amount later added to a fee (box EMS/customs shares, postage, packaging) is marked up the same, and anything taken off again (box undone, item removed, parcel cancelled) comes off at the same marked-up size. Claims made before keep plain fees.
+
+## E123 — Un-secure a part of a set
+
+On the Sets tab, each secured part (in a secured set) has an **Un-secure** button. It puts that claim back to *requested*, keeping its holder and place in the set; the set stays secured for the other parts, and goes back to "waiting" if no part is secured any more. Anything the person had paid towards that part goes back into their credit (nothing is emailed); securing it again spends the credit as usual. Refused once the claim has moved on (ordered etc.) or the set is on a proxy payment. API: `POST /api/admin/sets/:id/unsecure {claimIds}` (all or nothing). No migration.

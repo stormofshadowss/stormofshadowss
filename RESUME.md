@@ -322,3 +322,7 @@ Long steps (the full test run, the deliberate-break runs) used to be cut off bet
 
 - E118: kuji prize list (migration 059, `lib/kuji-prizes.js`), prize dropdowns on the Kuji tab, extras endpoint with merge-into-existing, stock table. Tests: kuji.test.js (6).
 - E119: sourcing found → pick any order or make a new one, optional claim for requester (public/gom/sourcing.js; no server change).
+- E120: markup stage 1 (migration 060, lib/markup.js, routes/markup.js, public/gom/finance.js; hooks in ledger.addClaimCosts, catalog repriceUnsecured + public price display, sets split, reprice-claims, boxes/removals customs value). Tests: markup.test.js (7). Next: stage 2 (money-out fields: proxy payment amounts, payment fees, expenses, parcel postage cost) then dashboard + CSV exports.
+- E121: finance dashboard + bank check + downloads + notice (migration 061, lib/finance.js, routes/finance.js, public/gom/finance.js, proxy amount, shop.js notice). Tests: finance.test.js (7). Full suite run before delivery.
+- E122: refunds (migration 062) + fees-as-well markup (fee rows carry claim_costs.markup_pct; fee-adding SQL multiplies by it; reduceCost scales). Tests in finance.test.js and markup.test.js. Full suite before delivery.
+- E123: POST /api/admin/sets/:id/unsecure + Un-secure button (public/gom/sets.js); test set-unsecure.test.js

@@ -1,3 +1,4 @@
+import { withMarkup, markupSettings, pctFor } from './markup.js';
 import { LINE_DUE, FEE_CATS, stampFeeDue } from './due.js';
 // The money core. Everything here takes a connection that is ALREADY inside a
 // transaction, and every flow locks the joiner's row first — so two things
@@ -198,8 +199,8 @@ export async function setCost(conn, claimId, category, patch, source = 'Claims e
 // Lowers a cost line. If more has already been paid than the new cost, the
 // excess becomes credit instead of leaving the line overpaid. (Caller holds the joiner lock.)
 export async function reduceCost(conn, joinerId, claimId, category, delta, reason, source) {
-  const [[line]] = await conn.query('SELECT cost, paid FROM claim_costs WHERE claim_id = ? AND category = ? FOR UPDATE', [claimId, category]);
-  const cost = Math.max(0, round2(line.cost - delta));
+  const [[line]] = await conn.query('SELECT cost, paid, markup_pct AS pct FROM claim_costs WHERE claim_id = ? AND category = ? FOR UPDATE', [claimId, category]);
+  const cost = Math.max(0, round2(line.cost - withMarkup(delta, FEE_CATS.includes(category) ? line.pct : 0)));          // a fee that was marked up when it was added comes off marked up
   let paid = line.paid;
   if (paid > cost) {
     await addLedger(conn, { joinerId, kind: 'credit', amount: round2(paid - cost), effect: round2(paid - cost), reason, source, claimId, category });
@@ -209,6 +210,11 @@ export async function reduceCost(conn, joinerId, claimId, category, delta, reaso
   await setPaid(conn, claimId, category, paid, cost);
 }
 
+// initials = the item's own (cost) price. With markup on, the claim is charged that plus the percentage, and remembers the percentage.
 export async function addClaimCosts(conn, claimId, initials) {
-  await conn.query('INSERT INTO claim_costs (claim_id, category, cost) VALUES ?', [CATS.map((cat) => [claimId, cat, cat === 'initials' ? round2(initials) : 0])]);
+  const [[c]] = await conn.query('SELECT c.joiner_id AS joinerId, j.markup_exempt AS exempt, go.is_cards, go.markup_mode, go.markup_pct FROM claims c JOIN joiners j ON j.id = c.joiner_id LEFT JOIN group_orders go ON go.id = c.order_id WHERE c.id = ?', [claimId]);
+  const settings = await markupSettings(conn);
+  const pct = c ? pctFor(settings, c.markup_mode === undefined || c.markup_mode === null ? null : c, !!c.exempt) : 0;
+  // the fee lines (EMS, customs, postage, packaging) carry the percentage too ONLY if the GOM switched "fees as well" on; each amount later added to them is then marked up the same way
+  await conn.query('INSERT INTO claim_costs (claim_id, category, cost, markup_pct) VALUES ?', [CATS.map((cat) => [claimId, cat, cat === 'initials' ? withMarkup(initials, pct) : 0, pct > 0 && (cat === 'initials' || settings.feesToo) ? pct : null])]);
 }

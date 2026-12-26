@@ -11,6 +11,7 @@ import { requireAdmin, requireLogin, audit } from '../auth.js';
 import { withTx, withRollback } from '../db.js';
 import { bad, conflict, notFound } from '../errors.js';
 import { prizeList, parsePrizes, tiersFrom } from '../lib/kuji-prizes.js';
+import { withMarkup, markupSettings, pctFor } from '../lib/markup.js';
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').nullable().optional();
 const money = z.number().min(0).max(100000).refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'At most 2 decimal places');
@@ -27,10 +28,10 @@ function checkItemCloseDate(itemDate, orderDate) {
   if (itemDate && orderDate && dayOf(itemDate) > dayOf(orderDate)) throw bad(`The group order closes on ${ukDate(dayOf(orderDate))}, so an item can't stay open longer than that — leave the date blank, or choose that day or earlier.`, 'close_after_order');
 }
 
-async function loadOrders(pool, whereSql, params, { admin }) {
+async function loadOrders(pool, whereSql, params, { admin, viewer }) {
   const today = todayUK();
   const [orders] = await pool.query(
-    `SELECT go.id, go.title, go.status, go.is_private, go.is_cards, go.no_proxy, go.accepts_links, (SELECT b.id FROM card_bundles b WHERE b.order_id = go.id) AS card_bundle_id, go.is_test, go.cancelled_at, go.archived_at, go.created_at, go.close_date, go.payment_deadline, go.expected_ship_date,
+    `SELECT go.id, go.title, go.status, go.is_private, go.is_cards, go.markup_mode, go.markup_pct, go.no_proxy, go.accepts_links, (SELECT b.id FROM card_bundles b WHERE b.order_id = go.id) AS card_bundle_id, go.is_test, go.cancelled_at, go.archived_at, go.created_at, go.close_date, go.payment_deadline, go.expected_ship_date,
             go.group_id, ag.name AS group_name, p.name AS proxy_name, oi.filename AS cover_file, oi.width AS cover_w, oi.height AS cover_h, gi.filename AS gcover_file, gi.width AS gcover_w, gi.height AS gcover_h
        FROM group_orders go JOIN artist_groups ag ON ag.id = go.group_id LEFT JOIN proxies p ON p.id = go.proxy_id
        LEFT JOIN images oi ON oi.id = go.cover_image_id LEFT JOIN images gi ON gi.id = ag.cover_image_id
@@ -69,7 +70,7 @@ async function loadOrders(pool, whereSql, params, { admin }) {
   // the GOM's archive button: how many claims in each order are NOT yet completed (cancelled ones are ignored)
   const [outRows] = admin ? await pool.query("SELECT order_id, COUNT(*) AS n FROM claims WHERE order_id IN (?) AND status <> 'cancelled' AND NOT (status = 'confirmed' AND pipeline = 'completed') GROUP BY order_id", [orders.map((o) => o.id)]) : [[]];
   const outstandingOf = Object.fromEntries(outRows.map((r) => [r.order_id, Number(r.n)]));
-  return orders.map((o) => ({
+  const out = orders.map((o) => ({
     id: o.id, title: o.title, groupId: o.group_id, group: o.group_name, cover: imageOut(o.cover_file, o.cover_w, o.cover_h), groupCover: imageOut(o.gcover_file, o.gcover_w, o.gcover_h), status: !admin && o.status === 'open' && datePassed(o.close_date, today) ? 'closed' : o.status, closedByDate: o.status === 'open' && datePassed(o.close_date, today), isPrivate: !!o.is_private, acceptsLinks: !!o.accepts_links, isCards: !!o.is_cards, cardBundleId: o.card_bundle_id || null, ...(admin ? { noProxy: !!o.no_proxy } : {}), cancelled: !!o.cancelled_at, ...(admin ? { archivedAt: o.archived_at ? new Date(o.archived_at).toISOString() : null, outstanding: outstandingOf[o.id] || 0 } : {}), createdAt: o.created_at ? new Date(o.created_at).toISOString() : null,
     closeDate: o.close_date, paymentDeadline: o.payment_deadline, expectedShipDate: o.expected_ship_date,
     ...(admin ? { proxy: o.proxy_name, isTest: !!o.is_test } : {}),
@@ -96,6 +97,18 @@ async function loadOrders(pool, whereSql, params, { admin }) {
       };
     }),
   }));
+  if (admin) return out.map((o, n) => ({ ...o, markupMode: orders[n].markup_mode, markupPct: orders[n].markup_pct === null ? null : Number(orders[n].markup_pct) }));
+  if (!viewer?.settings?.enabled) return out;
+  // what a joiner sees: each price with the markup that THEY would be charged (none for an exempt person, an order that switches it off, or a card order)
+  return out.map((o, n) => {
+    const pct = pctFor(viewer.settings, orders[n], viewer.exempt);
+    if (!pct) return o;
+    return { ...o, items: o.items.map((it) => {
+      const members = it.members.map((m) => (m.price === null ? m : { ...m, price: withMarkup(m.price, pct) }));
+      return { ...it, price: it.price === null ? null : withMarkup(it.price, pct), members,
+        ...(it.type === 'set' ? { wholeSetPrice: members.some((m) => m.price === null) ? null : Math.round(members.reduce((a, m) => a + m.price, 0) * 100) / 100 } : {}) };
+    }) };
+  });
 }
 
 export function catalogRoutes(app, { pool, cfg }) {
@@ -204,7 +217,9 @@ export function catalogRoutes(app, { pool, cfg }) {
   }));
 
   app.get('/api/orders', wrap(async (req, res) => {
-    res.json({ orders: await loadOrders(pool, 'WHERE go.is_private = 0 AND ag.is_hidden = 0 AND go.cancelled_at IS NULL', [], { admin: false }) });
+    const settings = await markupSettings(pool); let exempt = false;                                    // an exempt person sees (and is charged) the plain prices; the public sees the marked-up ones
+    if (settings.enabled && req.account && !req.account.isAdmin) { const [js] = await pool.query('SELECT markup_exempt AS e FROM joiners WHERE account_id = ? AND account_deleted_at IS NULL', [req.account.id]); exempt = js.length > 0 && js.every((x) => x.e); }
+    res.json({ orders: await loadOrders(pool, 'WHERE go.is_private = 0 AND ag.is_hidden = 0 AND go.cancelled_at IS NULL', [], { admin: false, viewer: { settings, exempt } }), notice: settings.enabled && settings.noticeOn && !exempt ? settings.noticeText : null });
   }));
 
   app.get('/api/payment-methods', requireLogin, wrap(async (req, res) => {
@@ -488,12 +503,17 @@ async function repriceUnsecured(conn, itemId, itemPrice) {          // itemPrice
   const own = new Map(parts.filter((p) => p.price !== null).map((p) => [p.name, p.price]));
   const [setRows] = await conn.query('SELECT id, part_price FROM item_sets WHERE item_id = ? AND part_price IS NOT NULL', [itemId]);
   const ofSet = new Map(setRows.map((r) => [r.id, Number(r.part_price)]));                  // a set bought at its own price keeps it: a part costs its own price, else its SET's price, else the item's
-  const [was] = await conn.query("SELECT claim_id, cost FROM claim_costs WHERE category = 'initials' AND claim_id IN (?)", [claims.map((c) => c.id)]);
+  const [was] = await conn.query("SELECT claim_id, cost, markup_pct FROM claim_costs WHERE category = 'initials' AND claim_id IN (?)", [claims.map((c) => c.id)]);
   const before = new Map(was.map((r) => [r.claim_id, Math.round(Number(r.cost) * 100)]));
+  const pctOf = new Map(was.map((r) => [r.claim_id, r.markup_pct === null ? 0 : Number(r.markup_pct)]));          // each claim keeps the markup it was charged at
   let moved = 0;                                                                               // only the claims whose price really changed are counted (a set kept at its old price isn't "re-priced")
   const byPrice = new Map();
-  for (const c of claims) { const price = own.get(c.member_name) ?? ofSet.get(c.set_id) ?? itemPrice; if (!byPrice.has(price)) byPrice.set(price, []); byPrice.get(price).push(c.id); if ((before.get(c.id) ?? 0) !== Math.round((price ?? 0) * 100) || !!c.price_tbc !== (price === null)) moved += 1; }
-  for (const [price, ids] of byPrice) {
+  for (const c of claims) {
+    const base = own.get(c.member_name) ?? ofSet.get(c.set_id) ?? itemPrice, price = base === null ? null : withMarkup(base, pctOf.get(c.id));
+    const key = price === null ? 'tbc' : String(price); if (!byPrice.has(key)) byPrice.set(key, { price, ids: [] }); byPrice.get(key).ids.push(c.id);
+    if ((before.get(c.id) ?? 0) !== Math.round((price ?? 0) * 100) || !!c.price_tbc !== (price === null)) moved += 1;
+  }
+  for (const { price, ids } of byPrice.values()) {
     await conn.query("UPDATE claim_costs SET cost = ? WHERE category = 'initials' AND claim_id IN (?)", [price ?? 0, ids]);
     await conn.query('UPDATE claims SET price_tbc = ? WHERE id IN (?)', [price === null ? 1 : 0, ids]);
   }

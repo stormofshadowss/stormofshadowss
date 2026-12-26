@@ -15,6 +15,7 @@
     const price = t.form.elements.price; price.disabled = t.checked; price.required = !t.checked; if (t.checked) price.value = '';
     scopeChoice(t.form);
   });
+  document.addEventListener('change', (e) => { if (e.target.name === 'markupMode' && e.target.form) { const b = e.target.form.elements.markupPct; b.hidden = e.target.value !== 'custom'; } });
   document.addEventListener('input', (e) => { if (e.target.name === 'price' && e.target.form?.dataset.form === 'edit-item') scopeChoice(e.target.form); });
   // An item that already has sets: once the price has really changed, ask where the new price applies (a set is bought at one price)
   const scopeChoice = (form) => {
@@ -64,6 +65,7 @@
         <div class="full"><label class="chk"><input type="checkbox" name="isPrivate" ${o?.isPrivate ? 'checked' : ''}> Private — not listed publicly (for off-site orders you assign by hand)</label></div>
         <div class="full"><label class="chk"><input type="checkbox" name="acceptsLinks" ${o?.acceptsLinks ? 'checked' : ''}> Let joiners request items by pasting product links</label><div class="sub">For a shop with too many items to list (binder pages, sleeves…). Joiners paste links on this order's page; the requests wait in the Claims tab for you to check the price and approve.</div></div>
         <div class="full"><label class="chk"><input type="checkbox" name="noProxy" ${o?.noProxy ? 'checked' : ''}> Ordered direct / on hand — not via a proxy</label><div class="sub">Leaves all its items off the Proxy tab's “Log a proxy payment” list.</div></div>
+        ${editing ? `<div class="full" data-markup-box><label>Markup on this order <span class="sub">(only matters once markup is switched on in the Finance tab)</span></label><div class="btn-row" style="margin:0; gap:10px; align-items:center"><select name="markupMode"><option value="default" ${(o?.markupMode || 'default') === 'default' ? 'selected' : ''}>Follow the site setting</option><option value="off" ${o?.markupMode === 'off' ? 'selected' : ''}>No markup on this order</option><option value="custom" ${o?.markupMode === 'custom' ? 'selected' : ''}>Its own percentage…</option></select><input name="markupPct" type="number" step="0.01" min="0.01" max="50" value="${o?.markupPct ?? ''}" placeholder="%" style="width:90px" ${o?.markupMode === 'custom' ? '' : 'hidden'}></div><div class="sub">Claims already made keep the price they were made at.</div></div>` : ''}
         <div class="full"><label class="chk"><input type="checkbox" name="isTest" ${o?.isTest ? 'checked' : ''}> Test order — can be deleted with everything on it (payments, parcels…) from the Launch tab, until you go live</label></div>
       </div>
       <p class="msg" data-msg hidden></p>
@@ -420,6 +422,11 @@
         expectedShipDate: val(form, 'expectedShipDate') || null, proxy: val(form, 'proxy') || null,
       });
       if (!r.ok) return showMsg(form, errText(r));
+      const mode = val(form, 'markupMode'), cur = orders.find((x) => x.id === Number(form.dataset.id));
+      if (mode && (mode !== (cur?.markupMode || 'default') || (mode === 'custom' && Number(val(form, 'markupPct')) !== Number(cur?.markupPct)))) {
+        const m = await api('PUT', `/api/admin/orders/${form.dataset.id}/markup`, { mode, ...(mode === 'custom' ? { pct: Number(val(form, 'markupPct')) } : {}) });
+        if (!m.ok) return showMsg(form, `Saved, but the markup setting wasn't: ${errText(m)}`);
+      }
       editingId = null; await reload(true); GOM.toast('Saved.');
     } else if (kind === 'benefit') {
       const itemIds = $$('input[name="items"]:checked', form).map((c) => Number(c.value)); if (!itemIds.length) return showMsg(form, 'Tick at least one item that counts toward the spend.');

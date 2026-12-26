@@ -8,9 +8,10 @@ import { fillAllGaps } from '../lib/fill-gaps.js';
 import { STAGES } from '../lib/incoming.js';
 import { bad, conflict, notFound, HttpError } from '../errors.js';
 import { normalizeHandle, isValidHandle } from '../lib/handles.js';
-import { lockJoiner, sweepCredit } from '../lib/ledger.js';
+import { lockJoiner, sweepCredit, addLedger } from '../lib/ledger.js';
 import { cancelClaim } from '../lib/cancel.js';
 import { addClaimCosts } from '../lib/ledger.js';
+import { withMarkup } from '../lib/markup.js';
 import { round2, splitAmount } from '../lib/money.js';
 
 export function setRoutes(app, { pool, notifier }) {
@@ -96,6 +97,43 @@ export function setRoutes(app, { pool, notifier }) {
     notifier.claimsSecured(out.claimIds);
     const { claimIds, ...pub } = out;
     res.json({ ok: true, ...pub });
+  }));
+
+  // UNSECURE: a part (or several) was secured by mistake — back to a request. Whatever they had paid towards it goes back to their credit (and is used again when it's secured), nothing is emailed.
+  // Only while nothing has been done with it: the set isn't on a proxy payment and the claim hasn't been ordered / packed.
+  app.post('/api/admin/sets/:id/unsecure', admin, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const b = z.object({ claimIds: z.array(z.number().int().positive()).min(1).max(200) }).parse(req.body);
+    const out = await withTx(pool, async (conn) => {
+      await lockItemOfSet(conn, id);
+      const [[exists]] = await conn.query('SELECT id FROM item_sets WHERE id = ?', [id]);
+      if (!exists) throw notFound('No such set');
+      const [claims] = await conn.query("SELECT id, joiner_id AS joinerId, label, status, pipeline FROM claims WHERE set_id = ? AND id IN (?) ORDER BY joiner_id, id", [id, b.claimIds]);
+      for (const jid of [...new Set(claims.map((c) => c.joinerId))]) await lockJoiner(conn, jid);
+      const [[st]] = await conn.query('SELECT admin_decision AS decision, included_in_proxy_payment AS logged FROM item_sets WHERE id = ? FOR UPDATE', [id]);
+      if (st.decision !== 'secured') throw conflict(`That set isn't secured (it is ${st.decision === 'none' ? 'still waiting' : st.decision}).`, 'bad_state');
+      if (st.logged) throw conflict('This set is already on a proxy payment — take it off that first, then un-secure.', 'on_proxy_payment');
+      if (claims.length !== new Set(b.claimIds).size) throw bad('Pick parts that belong to this set', 'not_in_set');
+      for (const c of claims) {
+        if (c.status !== 'confirmed') throw conflict(`"${c.label}" isn't secured, so there's nothing to undo.`, 'bad_state');
+        if (c.pipeline !== 'awaiting fulfillment') throw conflict(`"${c.label}" has already moved on (${c.pipeline}), so it can't be un-secured.`, 'already_moving');
+      }
+      let credited = 0;
+      for (const c of claims) {
+        const [lines] = await conn.query('SELECT category, cost, paid FROM claim_costs WHERE claim_id = ? FOR UPDATE', [c.id]);
+        for (const l of lines) {
+          if (Number(l.paid) > 0) { credited += Number(l.paid); await addLedger(conn, { joinerId: c.joinerId, kind: 'credit', amount: Number(l.paid), effect: Number(l.paid), reason: `Moved back to a request by the GOM: "${c.label}" (what you'd paid is back in your credit)`, source: 'Un-secured', claimId: c.id, category: l.category }); }
+        }
+        await conn.query('UPDATE claim_costs SET paid = 0, paid_date = NULL WHERE claim_id = ?', [c.id]);
+        await conn.query("UPDATE claims SET status = 'requested' WHERE id = ?", [c.id]);
+      }
+      const [[left]] = await conn.query("SELECT COUNT(*) AS n FROM claims WHERE set_id = ? AND status = 'confirmed'", [id]);
+      if (!left.n) await conn.query("UPDATE item_sets SET admin_decision = 'none' WHERE id = ?", [id]);          // nothing secured any more: the set is waiting again
+      for (const jid of [...new Set(claims.map((c) => c.joinerId))]) await sweepCredit(conn, jid);
+      await audit(conn, req.account.id, 'set.unsecure', 'set', id, { claims: claims.length, credited: round2(credited) });
+      return { unsecured: claims.length, credited: round2(credited), setWaiting: !left.n };
+    });
+    res.json({ ok: true, ...out });
   }));
 
   // Cancel a set: every claim in it is cancelled, anything already paid goes back as credit (unless the handle is blocked),
@@ -202,13 +240,14 @@ export function setRoutes(app, { pool, notifier }) {
       if (m.price === null && s.setPrice === null && s.itemTbc) throw conflict("That part's price is TBC, so its cost can't be shared out yet. Set the item's price first.", 'price_tbc');
       const [taken] = await conn.query('SELECT 1 FROM set_slots WHERE set_id = ? AND member_name = ?', [id, member]);
       if (taken.length) throw conflict('That part is already held, or a split is already under way for it', 'slot_taken');
-      const [claims] = await conn.query("SELECT id, joiner_id FROM claims WHERE set_id = ? AND status <> 'cancelled' AND slot_id IS NOT NULL ORDER BY id FOR UPDATE", [id]);
+      const [claims] = await conn.query("SELECT c.id, c.joiner_id, (SELECT markup_pct FROM claim_costs WHERE claim_id = c.id AND category = 'initials') AS pct FROM claims c WHERE c.set_id = ? AND c.status <> 'cancelled' AND c.slot_id IS NOT NULL ORDER BY c.id FOR UPDATE", [id]);
       if (!claims.length) throw bad('Nobody is in this set to share the cost', 'set_empty');
       const price = m.price ?? (s.setPrice === null ? s.price : Number(s.setPrice));                      // shared at the price of THIS set
       const shares = splitAmount(price, claims.map(() => 1));
       for (const [i, c] of claims.entries()) {
-        await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'initials'", [shares[i], c.id]);
-        await conn.query('UPDATE claims SET split_share = ROUND(split_share + ?, 2) WHERE id = ?', [shares[i], c.id]);
+        const share = withMarkup(shares[i], c.pct);                                                  // each holder's share carries the markup they were charged at
+        await conn.query("UPDATE claim_costs SET cost = ROUND(cost + ?, 2) WHERE claim_id = ? AND category = 'initials'", [share, c.id]);
+        await conn.query('UPDATE claims SET split_share = ROUND(split_share + ?, 2) WHERE id = ?', [share, c.id]);
       }
       await conn.query("INSERT INTO set_slots (set_id, member_name, joiner_id, state, raffle_status, raffle_share) VALUES (?, ?, NULL, 'open', 'pending', ?)", [id, member, Math.max(...shares)]);
       for (const jid of [...new Set(claims.map((c) => c.joiner_id))].sort((a, b) => a - b)) await sweepCredit(conn, jid);

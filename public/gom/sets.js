@@ -65,7 +65,7 @@
       ${isOpenNow ? `<div class="setbody"><div class="scroll"><table class="grid" style="margin-top:6px"><thead><tr><th>Part</th><th>Price</th><th>Held by</th><th></th></tr></thead><tbody>
       ${s.parts.map((p) => `<tr data-part="${esc(p.member)}"><td>${s.decision === 'none' && p.claimId && p.status === 'requested' ? `<label class="chk" style="margin:0"><input type="checkbox" data-act="tick-part" data-id="${s.id}" data-claim="${p.claimId}" ${ticked.get(s.id)?.has(p.claimId) ? 'checked' : ''} aria-label="Secure ${esc(p.member)} now"> ${esc(p.member)}</label>` : esc(p.member)}</td><td>${p.price == null ? '<span class="pill warn">TBC</span>' : money(p.price)}</td>
         <td>${p.handle ? `@${esc(p.handle)} <span class="pill ${p.status === 'confirmed' ? 'ok' : 'warn'}">${esc(p.status || '')}</span>${p.fixed ? ' <span class="pill">fixed</span>' : ''}${p.cancelAsked ? ' <span class="pill warn" data-cancel-asked>cancel requested</span>' : ''}${p.raffle?.status === 'resolved' ? ' <span class="pill ok">raffle win</span>' : ''}` : p.skipped ? '<span class="sub" data-skipped>not needed in this set</span>' : p.raffle?.status === 'pending' ? '<span class="pill warn">raffle pending</span>' : '<span class="sub">open</span>'}</td>
-        <td>${partActions(s, p)}${s.decision === 'secured' && p.claimId && p.status === 'requested' ? ` <button class="sm" data-act="secure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Secure</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+        <td>${partActions(s, p)}${s.decision === 'secured' && p.claimId && p.status === 'requested' ? ` <button class="sm" data-act="secure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Secure</button>` : ''}${s.decision === 'secured' && p.claimId && p.status === 'confirmed' ? ` <button class="sm secondary" data-act="unsecure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Un-secure</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
       ${s.decision === 'none' && (ticked.get(s.id)?.size || 0) > 0 ? `<div class="btn-row" style="margin:8px 0 0"><button class="sm" data-act="secure-ticked" data-id="${s.id}">Secure the ${ticked.get(s.id).size} ticked part${ticked.get(s.id).size === 1 ? '' : 's'} only</button><span class="sub">The others stay in place, in the order they claimed, until you secure them.</span></div>` : s.decision === 'none' && s.parts.some((p) => p.claimId && p.status === 'requested') ? '<div class="sub" style="margin-top:6px" data-tick-hint>Tick parts to secure only those now — the rest keep their place.</div>' : ''}
       ${s.parts.filter((p) => p.raffle).map((p) => `<div class="sub" style="margin-top:6px">Each person in this set took on about ${money(p.raffle.share)} extra for the unclaimed ${esc(p.member)} part${p.raffle.status === 'pending' ? ' — pick a raffle winner above.' : ' — it was raffled.'}</div>`).join('')}
       ${s.decision === 'secured' && open ? `<div class="sub" style="margin-top:6px">${open} part${open === 1 ? ' is' : 's are'} still open — you can put someone into ${open === 1 ? 'it' : 'them'} above.</div>` : ''}</div>` : ''}</div>`;
@@ -185,6 +185,14 @@
       const r = act === 'secure-part' ? await api('POST', '/api/admin/claims/secure', { claimIds: ids }) : await api('POST', `/api/admin/sets/${s.id}/secure`, { claimIds: ids });
       ticked.delete(s.id); await render(root); GOM.refreshBadges();
       return GOM.toast(r.ok ? `Secured — ${r.json.secured} claim${r.json.secured === 1 ? '' : 's'} confirmed.${r.json.skippedTbc ? ` ${r.json.skippedTbc} left (price still TBC).` : ''}${r.json.skippedCancel ? ` ${r.json.skippedCancel} left (they asked to cancel).` : ''}` : errText(r), !r.ok);
+    }
+    if (act === 'unsecure-part') {
+      const p = s.parts.find((x) => x.claimId === Number(b.dataset.claim));
+      const ok = await GOM.confirm(`Un-secure ${p?.member || 'this part'} in ${s.itemTitle} — Set ${s.number}?\n\nIt goes back to a request (still in their place in the set). Anything @${p?.handle || 'they'} had paid towards it goes back into their credit. Nobody is emailed.\n\nOnly possible before it has been ordered or put on a proxy payment.`, { ok: 'Un-secure it', cancel: 'Keep it secured' });
+      if (!ok) return;
+      const r = await api('POST', `/api/admin/sets/${s.id}/unsecure`, { claimIds: [Number(b.dataset.claim)] });
+      await render(root); GOM.refreshBadges();
+      return GOM.toast(r.ok ? `Un-secured.${r.json.credited ? ` £${r.json.credited.toFixed(2)} went back to their credit.` : ''}` : errText(r), !r.ok);
     }
     if (act === 'confirm-new') {
       const ids = b.dataset.ids.split(',').map(Number);
