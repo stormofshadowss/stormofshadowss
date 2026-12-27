@@ -42,10 +42,10 @@ export async function financeSummary(conn) {
 export async function moneyBetween(conn, from, to) {
   const f = from || '1970-01-01', t = to || '2999-12-31';
   const [[inn]] = await conn.query("SELECT COALESCE(SUM(amount), 0) AS n, COALESCE(SUM(fee), 0) AS fees FROM payments WHERE status = 'confirmed' AND DATE(verified_at) BETWEEN ? AND ?", [f, t]);
-  const [[px]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS n, SUM(amount IS NULL) AS missing FROM proxy_payments WHERE is_paid = 1 AND DATE(COALESCE(paid_at, created_at)) BETWEEN ? AND ?', [f, t]);
+  const [[px]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS n, COALESCE(SUM(fee), 0) AS fees, SUM(amount IS NULL) AS missing FROM proxy_payments WHERE is_paid = 1 AND DATE(COALESCE(paid_at, created_at)) BETWEEN ? AND ?', [f, t]);
   const [[ex]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS n FROM expenses WHERE spent_on BETWEEN ? AND ?', [f, t]);
   const [[po]] = await conn.query("SELECT COALESCE(SUM(postage_cost), 0) AS n FROM parcels WHERE shipped_date BETWEEN ? AND ?", [f, t]);
   const [[rf]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS n FROM refunds WHERE refunded_on BETWEEN ? AND ?', [f, t]);
-  return { received: round2(inn.n), paymentFees: round2(inn.fees), proxyPaid: round2(px.n), proxyPaidMissingAmount: Number(px.missing || 0), expenses: round2(ex.n), postage: round2(po.n), refunds: round2(rf.n),
-    out: round2(Number(inn.fees) + Number(px.n) + Number(ex.n) + Number(po.n) + Number(rf.n)), net: round2(Number(inn.n) - Number(inn.fees) - Number(px.n) - Number(ex.n) - Number(po.n) - Number(rf.n)) };
+  return { received: round2(inn.n), paymentFees: round2(inn.fees), proxyPaid: round2(px.n), proxyFees: round2(px.fees), proxyPaidMissingAmount: Number(px.missing || 0), expenses: round2(ex.n), postage: round2(po.n), refunds: round2(rf.n),
+    out: round2(Number(inn.fees) + Number(px.fees) + Number(px.n) + Number(ex.n) + Number(po.n) + Number(rf.n)), net: round2(Number(inn.n) - Number(inn.fees) - Number(px.fees) - Number(px.n) - Number(ex.n) - Number(po.n) - Number(rf.n)) };
 }

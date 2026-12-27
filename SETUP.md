@@ -957,3 +957,11 @@ Migration 058. **Make it:** on a group order, **Add item → Type → Kuji pulls
 ## E123 — Un-secure a part of a set
 
 On the Sets tab, each secured part (in a secured set) has an **Un-secure** button. It puts that claim back to *requested*, keeping its holder and place in the set; the set stays secured for the other parts, and goes back to "waiting" if no part is secured any more. Anything the person had paid towards that part goes back into their credit (nothing is emailed); securing it again spends the credit as usual. Refused once the claim has moved on (ordered etc.) or the set is on a proxy payment. API: `POST /api/admin/sets/:id/unsecure {claimIds}` (all or nothing). No migration.
+
+## E124 — Fees on payments to proxies
+
+Finance → Payment fees now has a second table, **Fees on payments to proxies**: type what PayPal / the bank charged you when you paid a proxy. The fee counts as money out once that proxy payment is marked paid, so the bank check's expected balance drops by it (new line "Fees on paying proxies"), and it appears in the summary download and as a "Fee" column in the Paid-to-proxies download. Migration 063 adds `proxy_payments.fee`.
+
+## E125 — Give a secured part to someone else
+
+On the Sets tab, a secured part has **Give to someone else** next to Un-secure: type a handle and press *Give it*. It works even when the card has been ordered or is on a proxy payment. The first person's payment on that part goes back into their credit; the part keeps its place, price and stage, becomes the new person's confirmed claim (they owe it, any credit they hold is applied), and nobody is emailed. Refused if the part is in a parcel, has a cancel request waiting, or the handle is blocked/invalid. API: `POST /api/admin/sets/:id/give {claimId, handle}`. No migration.

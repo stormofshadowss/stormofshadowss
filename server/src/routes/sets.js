@@ -136,6 +136,46 @@ export function setRoutes(app, { pool, notifier }) {
     res.json({ ok: true, ...out });
   }));
 
+  // GIVE A SECURED PART TO SOMEONE ELSE, in one go: the card has been bought (even ordered / on a proxy payment) but belongs to a different joiner than the one who claimed it.
+  // The first holder's payment on it goes back to their credit; the part keeps its place, its stage and its price, becomes the new person's confirmed claim, and their credit (if any) is applied.
+  app.post('/api/admin/sets/:id/give', admin, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const b = z.object({ claimId: z.number().int().positive(), handle: z.string().min(1).max(40) }).parse(req.body);
+    const handle = normalizeHandle(b.handle); if (!isValidHandle(handle)) throw bad('That is not a valid Instagram handle');
+    const out = await withTx(pool, async (conn) => {
+      await lockItemOfSet(conn, id);
+      const [[c]] = await conn.query('SELECT id, joiner_id AS joinerId, label, status, slot_id AS slotId, is_fixed AS fixed, item_id AS itemId, member_name AS member FROM claims WHERE id = ? AND set_id = ?', [b.claimId, id]);
+      if (!c) throw bad('Pick a part that belongs to this set', 'not_in_set');
+      await conn.query('INSERT IGNORE INTO joiners (instagram_handle) VALUES (?)', [handle]);
+      const [[to]] = await conn.query('SELECT id, is_blocked AS blocked FROM joiners WHERE instagram_handle = ?', [handle]);
+      if (to.blocked) throw new HttpError(403, 'That handle is blocked', 'handle_blocked');
+      if (to.id === c.joinerId) throw conflict('That part already belongs to them.', 'same_person');
+      for (const jid of [c.joinerId, to.id].sort((x, y) => x - y)) await lockJoiner(conn, jid);
+      const [[st]] = await conn.query('SELECT admin_decision AS decision FROM item_sets WHERE id = ? FOR UPDATE', [id]);
+      if (st.decision !== 'secured') throw conflict("That set isn't secured.", 'bad_state');
+      if (c.status !== 'confirmed') throw conflict(`"${c.label}" isn't secured — change who holds it with the usual tools.`, 'bad_state');
+      const [[ask]] = await conn.query("SELECT COUNT(*) AS n FROM cancel_requests WHERE claim_id = ? AND status = 'pending'", [c.id]);
+      if (ask.n) throw conflict('They have asked to cancel it — answer that request first.', 'cancel_pending');
+      const [[par]] = await conn.query("SELECT COUNT(*) AS n FROM parcel_items pi JOIN parcels p ON p.id = pi.parcel_id WHERE pi.claim_id = ? AND p.status <> 'cancelled'", [c.id]);
+      if (par.n) throw conflict('It is already in a parcel — use the Packing tab to change that first.', 'in_parcel');
+      if (c.fixed) {
+        const [[dup]] = await conn.query('SELECT COUNT(*) AS n FROM fixed_claims WHERE item_id = ? AND joiner_id = ? AND member_name = ? AND ended_at IS NULL', [c.itemId, to.id, c.member]);
+        if (dup.n) throw conflict('They already have a fixed claim on that member.', 'fixed_exists');
+        await conn.query('UPDATE fixed_claims SET joiner_id = ? WHERE item_id = ? AND joiner_id = ? AND member_name = ? AND set_id = ? AND ended_at IS NULL', [to.id, c.itemId, c.joinerId, c.member, id]);
+      }
+      let credited = 0;
+      const [lines] = await conn.query('SELECT category, paid FROM claim_costs WHERE claim_id = ? FOR UPDATE', [c.id]);
+      for (const l of lines) if (Number(l.paid) > 0) { credited += Number(l.paid); await addLedger(conn, { joinerId: c.joinerId, kind: 'credit', amount: Number(l.paid), effect: Number(l.paid), reason: `Part given to someone else by the GOM: "${c.label}" (what you'd paid is back in your credit)`, source: 'Given to someone else', claimId: c.id, category: l.category }); }
+      await conn.query('UPDATE claim_costs SET paid = 0, paid_date = NULL WHERE claim_id = ?', [c.id]);
+      if (c.slotId) await conn.query('UPDATE set_slots SET joiner_id = ? WHERE id = ?', [to.id, c.slotId]);
+      await conn.query('UPDATE claims SET joiner_id = ? WHERE id = ?', [to.id, c.id]);
+      await sweepCredit(conn, c.joinerId); await sweepCredit(conn, to.id);
+      await audit(conn, req.account.id, 'set.give', 'set', id, { claim: c.id, to: handle, credited: round2(credited) });
+      return { given: 1, credited: round2(credited) };
+    });
+    res.json({ ok: true, ...out });
+  }));
+
   // Cancel a set: every claim in it is cancelled, anything already paid goes back as credit (unless the handle is blocked),
   // and the parts are free again.
   app.post('/api/admin/sets/:id/cancel', admin, wrap(async (req, res) => {

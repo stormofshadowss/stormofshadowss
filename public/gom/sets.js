@@ -1,7 +1,7 @@
 // Sets tab: every member set, who holds each part, and the decisions — secure it, cancel it, or put someone into an open part.
 (function () {
   const { esc, money, api, errText, $, $$ } = GOM;
-  let root = null, orders = [], sets = [], requests = [], adding = null, ticked = new Map();   // ticked: setId -> Set of claim ids ticked for "secure only these"
+  let root = null, orders = [], sets = [], requests = [], adding = null, giving = null, ticked = new Map();   // ticked: setId -> Set of claim ids ticked for "secure only these"
     // adding: "setId::member" whose inline form is open
   const filter = { order: '', decision: 'none', q: '' };                      // decision: none (to decide) | ready | secured | cancelled | all
   const chosen = new Map();                                                   // set id → true/false once you have opened or closed it yourself; otherwise a short list (3 sets or fewer) opens by itself
@@ -65,7 +65,7 @@
       ${isOpenNow ? `<div class="setbody"><div class="scroll"><table class="grid" style="margin-top:6px"><thead><tr><th>Part</th><th>Price</th><th>Held by</th><th></th></tr></thead><tbody>
       ${s.parts.map((p) => `<tr data-part="${esc(p.member)}"><td>${s.decision === 'none' && p.claimId && p.status === 'requested' ? `<label class="chk" style="margin:0"><input type="checkbox" data-act="tick-part" data-id="${s.id}" data-claim="${p.claimId}" ${ticked.get(s.id)?.has(p.claimId) ? 'checked' : ''} aria-label="Secure ${esc(p.member)} now"> ${esc(p.member)}</label>` : esc(p.member)}</td><td>${p.price == null ? '<span class="pill warn">TBC</span>' : money(p.price)}</td>
         <td>${p.handle ? `@${esc(p.handle)} <span class="pill ${p.status === 'confirmed' ? 'ok' : 'warn'}">${esc(p.status || '')}</span>${p.fixed ? ' <span class="pill">fixed</span>' : ''}${p.cancelAsked ? ' <span class="pill warn" data-cancel-asked>cancel requested</span>' : ''}${p.raffle?.status === 'resolved' ? ' <span class="pill ok">raffle win</span>' : ''}` : p.skipped ? '<span class="sub" data-skipped>not needed in this set</span>' : p.raffle?.status === 'pending' ? '<span class="pill warn">raffle pending</span>' : '<span class="sub">open</span>'}</td>
-        <td>${partActions(s, p)}${s.decision === 'secured' && p.claimId && p.status === 'requested' ? ` <button class="sm" data-act="secure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Secure</button>` : ''}${s.decision === 'secured' && p.claimId && p.status === 'confirmed' ? ` <button class="sm secondary" data-act="unsecure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Un-secure</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+        <td>${partActions(s, p)}${s.decision === 'secured' && p.claimId && p.status === 'requested' ? ` <button class="sm" data-act="secure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Secure</button>` : ''}${s.decision === 'secured' && p.claimId && p.status === 'confirmed' ? (giving === `${s.id}::${p.claimId}` ? ` <form data-form="give" data-set="${s.id}" data-claim="${p.claimId}" class="btn-row" style="margin:4px 0 0"><input name="handle" placeholder="@handle to give it to" style="max-width:170px" autocomplete="off"><button type="submit" class="sm">Give it</button><button type="button" class="sm secondary" data-act="cancel-give">Cancel</button><span class="msg" data-msg hidden></span></form>` : ` <button class="sm secondary" data-act="give-part" data-set="${s.id}" data-claim="${p.claimId}" title="It's been bought but belongs to someone else: their payment goes back to credit">Give to someone else</button>`) : ''}${s.decision === 'secured' && p.claimId && p.status === 'confirmed' ? ` <button class="sm secondary" data-act="unsecure-part" data-id="${s.id}" data-claim="${p.claimId}" data-member="${esc(p.member)}">Un-secure</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
       ${s.decision === 'none' && (ticked.get(s.id)?.size || 0) > 0 ? `<div class="btn-row" style="margin:8px 0 0"><button class="sm" data-act="secure-ticked" data-id="${s.id}">Secure the ${ticked.get(s.id).size} ticked part${ticked.get(s.id).size === 1 ? '' : 's'} only</button><span class="sub">The others stay in place, in the order they claimed, until you secure them.</span></div>` : s.decision === 'none' && s.parts.some((p) => p.claimId && p.status === 'requested') ? '<div class="sub" style="margin-top:6px" data-tick-hint>Tick parts to secure only those now — the rest keep their place.</div>' : ''}
       ${s.parts.filter((p) => p.raffle).map((p) => `<div class="sub" style="margin-top:6px">Each person in this set took on about ${money(p.raffle.share)} extra for the unclaimed ${esc(p.member)} part${p.raffle.status === 'pending' ? ' — pick a raffle winner above.' : ' — it was raffled.'}</div>`).join('')}
       ${s.decision === 'secured' && open ? `<div class="sub" style="margin-top:6px">${open} part${open === 1 ? ' is' : 's are'} still open — you can put someone into ${open === 1 ? 'it' : 'them'} above.</div>` : ''}</div>` : ''}</div>`;
@@ -164,6 +164,8 @@
       return GOM.toast(`Secured ${done} set${done === 1 ? '' : 's'} — ${confirmed} claim${confirmed === 1 ? '' : 's'} confirmed.${failed.length ? ` ${failed.length} could not be secured (${failed[0]}).` : ''}`, failed.length > 0);
     }
     if (act === 'add') { adding = `${b.dataset.set}::${b.dataset.member}`; return draw(); }
+    if (act === 'give-part') { giving = `${b.dataset.set}::${b.dataset.claim}`; chosen.set(Number(b.dataset.set), true); return draw(); }
+    if (act === 'cancel-give') { giving = null; return draw(); }
     if (act === 'cancel-add') { adding = null; return draw(); }
     if (act === 'secure') {
       const open = s.total - s.filled, n = s.parts.filter((p) => p.status === 'requested').length;
@@ -214,7 +216,13 @@
 
   async function onSubmit(e) {
     e.preventDefault();
-    const form = e.target; if (form.dataset.form !== 'assign') return;
+    const form = e.target;
+    if (form.dataset.form === 'give') {
+      const m0 = $('[data-msg]', form); const r0 = await api('POST', `/api/admin/sets/${form.dataset.set}/give`, { claimId: Number(form.dataset.claim), handle: form.elements.handle.value });
+      if (!r0.ok) { m0.textContent = errText(r0); m0.className = 'msg'; m0.hidden = false; return; }
+      giving = null; await render(root); GOM.refreshBadges(); return GOM.toast(`Given.${r0.json.credited ? ` £${r0.json.credited.toFixed(2)} went back to the first person's credit.` : ''}`);
+    }
+    if (form.dataset.form !== 'assign') return;
     const m = $('[data-msg]', form);
     const slotBody = { member: form.dataset.member, handle: form.elements.handle.value };
     let r = await api('POST', `/api/admin/sets/${form.dataset.set}/slots`, slotBody);

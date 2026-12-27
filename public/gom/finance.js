@@ -6,12 +6,12 @@
   const taxYear = (back = 0) => { const n = new Date(), y = (n.getMonth() > 3 || (n.getMonth() === 3 && n.getDate() >= 6) ? n.getFullYear() : n.getFullYear() - 1) - back; return { from: `${y}-04-06`, to: `${y + 1}-04-05` }; };
   const FILES = [['summary', 'One-page summary', 'totals for the period'], ['payments-received', 'Payments received', 'every confirmed payment, with fees'], ['proxy-payments', 'Paid to proxies', 'with amounts'], ['sales-and-markup', 'Claims and markup', 'charged, cost price and markup per claim'], ['credit-and-tips', 'Credit and tips', 'credit added, applied, tips'], ['expenses', 'Expenses', ''], ['refunds', 'Refunds', 'credit paid back to joiners'], ['postage', 'Postage', 'charged against what it cost']];
   const CATS = { packaging: 'Packaging', postage: 'Postage', supplies: 'Supplies', fees: 'Fees', other: 'Other' };
-  let range = { from: '', to: '' }, root = null, mk = null, fin = null, pays = [], parcels = [], expenses = [], refunds = [], editExp = null;
+  let range = { from: '', to: '' }, root = null, mk = null, fin = null, pays = [], pxPays = [], parcels = [], expenses = [], refunds = [], editExp = null;
 
   async function render(el) {
     root = el || root;
-    const [m, f, p, pc, ex, rf] = await Promise.all([api('GET', '/api/admin/markup'), api('GET', '/api/admin/finance/summary'), api('GET', '/api/admin/finance/payments'), api('GET', '/api/admin/finance/parcels'), api('GET', '/api/admin/finance/expenses'), api('GET', '/api/admin/finance/refunds')]);
-    mk = m.json || { enabled: false, pct: null, exempt: [] }; fin = f.json; pays = p.json?.payments || []; parcels = pc.json?.parcels || []; expenses = ex.json?.expenses || []; refunds = rf.json?.refunds || [];
+    const [m, f, p, pc, ex, rf, pp] = await Promise.all([api('GET', '/api/admin/markup'), api('GET', '/api/admin/finance/summary'), api('GET', '/api/admin/finance/payments'), api('GET', '/api/admin/finance/parcels'), api('GET', '/api/admin/finance/expenses'), api('GET', '/api/admin/finance/refunds'), api('GET', '/api/admin/finance/proxy-payments')]);
+    mk = m.json || { enabled: false, pct: null, exempt: [] }; fin = f.json; pays = p.json?.payments || []; pxPays = pp.json?.payments || []; parcels = pc.json?.parcels || []; expenses = ex.json?.expenses || []; refunds = rf.json?.refunds || [];
     draw();
   }
 
@@ -45,7 +45,7 @@
       ${c ? `<table class="grid" style="margin-top:8px" data-check><tbody>
         <tr><td>Opening balance (${esc(c.since)})</td><td>${gbp(b.opening)}</td></tr>
         <tr><td>+ Payments received</td><td>${gbp(c.received)}</td></tr><tr><td>− Payment fees</td><td>${gbp(c.paymentFees)}</td></tr>
-        <tr><td>− Paid to proxies</td><td>${gbp(c.proxyPaid)}</td></tr><tr><td>− Expenses</td><td>${gbp(c.expenses)}</td></tr><tr><td>− Credit paid back</td><td>${gbp(c.refunds)}</td></tr><tr><td>− Postage</td><td>${gbp(c.postage)}</td></tr>
+        <tr><td>− Paid to proxies</td><td>${gbp(c.proxyPaid)}</td></tr><tr><td>− Fees on paying proxies</td><td>${gbp(c.proxyFees)}</td></tr><tr><td>− Expenses</td><td>${gbp(c.expenses)}</td></tr><tr><td>− Credit paid back</td><td>${gbp(c.refunds)}</td></tr><tr><td>− Postage</td><td>${gbp(c.postage)}</td></tr>
         <tr><th>Should be in the bank</th><th data-expected>${gbp(c.expected)}</th></tr>
         ${c.difference === null ? '' : `<tr><th>Your actual balance is</th><th data-difference>${c.difference === 0 ? 'exactly right' : `${gbp(Math.abs(c.difference))} ${c.difference > 0 ? 'more' : 'less'} than expected`}</th></tr>`}</tbody></table>
         ${c.proxyPaidMissingAmount ? `<p class="msg" data-missing>${c.proxyPaidMissingAmount} proxy payment${c.proxyPaidMissingAmount === 1 ? ' is' : 's are'} marked paid with no amount — add them on the Proxy tab or the check will be out by that much.</p>` : ''}
@@ -60,7 +60,9 @@
   }
   function feesCard() {
     return `<div class="card"><p class="sub" style="margin-top:0">If PayPal or a bank took a fee off a payment, enter it here. It counts as a cost, and the bank check expects the smaller amount in your account.</p>
-      ${pays.length ? `<div class="tablewrap"><table class="grid"><thead><tr><th>Date</th><th>Who</th><th>Method</th><th>Amount</th><th>Fee (£)</th></tr></thead><tbody>${pays.map((p) => `<tr data-fee-row="${p.id}"><td>${p.confirmedAt ? esc(String(p.confirmedAt).slice(0, 10)) : ''}</td><td>@${esc(p.handle)}</td><td>${esc(p.method)}</td><td>${gbp(p.amount)}</td><td><input type="number" step="0.01" min="0" data-act="fee" data-id="${p.id}" value="${p.fee || ''}" placeholder="0.00" style="width:90px"></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No confirmed payments yet.</p>'}</div>`;
+      ${pays.length ? `<div class="tablewrap"><table class="grid"><thead><tr><th>Date</th><th>Who</th><th>Method</th><th>Amount</th><th>Fee (£)</th></tr></thead><tbody>${pays.map((p) => `<tr data-fee-row="${p.id}"><td>${p.confirmedAt ? esc(String(p.confirmedAt).slice(0, 10)) : ''}</td><td>@${esc(p.handle)}</td><td>${esc(p.method)}</td><td>${gbp(p.amount)}</td><td><input type="number" step="0.01" min="0" data-act="fee" data-id="${p.id}" value="${p.fee || ''}" placeholder="0.00" style="width:90px"></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No confirmed payments yet.</p>'}
+      <h3 style="margin:14px 0 4px">Fees on payments to proxies</h3><p class="sub" style="margin-top:0">If PayPal or a bank charged you a fee when you paid a proxy, enter it here. It counts as money out once the payment is marked paid.</p>
+      ${pxPays.length ? `<div class="tablewrap"><table class="grid" data-pxfees><thead><tr><th>Logged</th><th>Proxy</th><th>What</th><th>Amount</th><th>Paid?</th><th>Fee (£)</th></tr></thead><tbody>${pxPays.map((p) => `<tr data-pxfee-row="${p.id}"><td>${esc(String(p.paidAt || p.logged || '').slice(0, 10))}</td><td>${esc(p.proxy)}</td><td>${esc(String(p.summary || '').slice(0, 60))}</td><td>${p.amount === null ? '—' : gbp(p.amount)}</td><td>${p.paid ? 'Yes' : 'Not yet'}</td><td><input type="number" step="0.01" min="0" data-act="pxfee" data-id="${p.id}" value="${p.fee || ''}" placeholder="0.00" style="width:90px"></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No proxy payments logged yet.</p>'}</div>`;
   }
   function postageCard() {
     const rows = parcels.filter((p) => p.charged !== null || p.cost !== null);
@@ -113,9 +115,9 @@
   const numOrNull = (id) => { const v = $(id, root).value.trim(); return v === '' ? null : Number(v); };
   const onChange = async (e) => {
     if (e.target.id === 'dlFrom' || e.target.id === 'dlTo') { range = { from: $('#dlFrom', root).value, to: $('#dlTo', root).value }; return $$('[data-dl]', root).forEach((a) => { a.href = link(a.dataset.dl); }); }
-    const t = e.target, a = t.dataset?.act; if (a !== 'fee' && a !== 'postage') return;
+    const t = e.target, a = t.dataset?.act; if (a !== 'fee' && a !== 'postage' && a !== 'pxfee') return;
     const v = t.value.trim() === '' ? null : Number(t.value);
-    const r = a === 'fee' ? await api('PUT', `/api/admin/finance/payments/${t.dataset.id}/fee`, { fee: v ?? 0 }) : await api('PUT', `/api/admin/finance/parcels/${t.dataset.id}/postage`, { cost: v });
+    const r = a === 'pxfee' ? await api('PUT', `/api/admin/finance/proxy-payments/${t.dataset.id}/fee`, { fee: v ?? 0 }) : a === 'fee' ? await api('PUT', `/api/admin/finance/payments/${t.dataset.id}/fee`, { fee: v ?? 0 }) : await api('PUT', `/api/admin/finance/parcels/${t.dataset.id}/postage`, { cost: v });
     if (!r.ok) { GOM.toast(errText(r), true); return render(); }
     await render(); GOM.toast('Saved.');
   };

@@ -326,3 +326,5 @@ Long steps (the full test run, the deliberate-break runs) used to be cut off bet
 - E121: finance dashboard + bank check + downloads + notice (migration 061, lib/finance.js, routes/finance.js, public/gom/finance.js, proxy amount, shop.js notice). Tests: finance.test.js (7). Full suite run before delivery.
 - E122: refunds (migration 062) + fees-as-well markup (fee rows carry claim_costs.markup_pct; fee-adding SQL multiplies by it; reduceCost scales). Tests in finance.test.js and markup.test.js. Full suite before delivery.
 - E123: POST /api/admin/sets/:id/unsecure + Un-secure button (public/gom/sets.js); test set-unsecure.test.js
+- E124: proxy_payments.fee (migration 063); GET/PUT /api/admin/finance/proxy-payments[/:id/fee]; moneyBetween.proxyFees
+- E125: POST /api/admin/sets/:id/give + 'Give to someone else' (public/gom/sets.js)

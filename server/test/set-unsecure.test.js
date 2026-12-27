@@ -56,3 +56,31 @@ test('SCREEN: a secured part has an Un-secure button that asks first, and the pa
   assert.equal((await theSet(item)).parts.find((p) => p.member === 'B').status, 'requested');
   assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
 });
+
+test('GIVE A PART TO SOMEONE ELSE: even once ordered / on a proxy payment — the first person\'s payment goes back to credit, the new person holds it confirmed in the same place and stage; refused for a part that is not secured, the same person, a bad handle, a blocked handle, a parcel', async () => {
+  const { item, h, s, ids } = await full(); const to = u('new');
+  await app.q("UPDATE claim_costs SET paid = cost WHERE claim_id = ? AND category = 'initials'", [ids.B]);
+  await app.q("UPDATE claims SET pipeline = 'ordered via proxy / warehouse' WHERE id = ?", [ids.B]); await app.q('UPDATE item_sets SET included_in_proxy_payment = 1 WHERE id = ?', [s.id]);
+  assert.equal((await app.api('POST', `/api/admin/sets/${s.id}/give`, { claimId: ids.B, handle: to }, null)).status, 401);
+  assert.equal((await api('POST', `/api/admin/sets/${s.id}/give`, { claimId: ids.B, handle: h[1] })).status, 409, 'same person');
+  assert.equal((await api('POST', `/api/admin/sets/${s.id}/give`, { claimId: ids.B, handle: 'bad handle!!' })).status, 400);
+  const r = await api('POST', `/api/admin/sets/${s.id}/give`, { claimId: ids.B, handle: to }); assert.equal(r.status, 200, r.text); assert.equal(r.json.credited, 5);
+  const now = await theSet(item); const b = now.parts.find((p) => p.member === 'B'); assert.deepEqual([b.handle, b.status, now.decision], [to, 'confirmed', 'secured']);
+  assert.equal((await app.q('SELECT pipeline FROM claims WHERE id = ?', [ids.B]))[0].pipeline, 'ordered via proxy / warehouse', 'its stage is kept');
+  assert.equal(await bal(h[1]), 5, 'first person has their payment back as credit'); assert.equal(await bal(to), 0);
+  assert.equal(Number((await app.q("SELECT cost - paid AS owed FROM claim_costs WHERE claim_id = ? AND category = 'initials'", [ids.B]))[0].owed), 5, 'the new person owes it');
+  assert.equal((await api('POST', `/api/admin/sets/${s.id}/give`, { claimId: ids.A, handle: to })).status, 200, 'a second part to the same person is fine');
+  await app.q('INSERT INTO joiners (instagram_handle, is_blocked) VALUES (?, 1)', ['blk' + N]); assert.equal((await api('POST', `/api/admin/sets/${s.id}/give`, { claimId: ids.C, handle: 'blk' + N })).status, 403);
+  const w2 = await full(); await api('POST', `/api/admin/sets/${w2.s.id}/unsecure`, { claimIds: [w2.ids.A] }); assert.equal((await api('POST', `/api/admin/sets/${w2.s.id}/give`, { claimId: w2.ids.A, handle: to })).status, 409, 'not secured');
+});
+
+test('SCREEN: "Give to someone else" opens a box for the handle and hands the part over', async () => {
+  const { go, item, s, ids } = await full(); const to = u('scr');
+  const g = await gomPage(app, admin); await sleep(100); await g.settle(); await g.click(g.byText('#tabs button', 'Sets')); await sleep(400); await g.settle();
+  await g.choose(g.q('[data-filter="order"]'), String(go)); await sleep(300); await g.settle(); await g.click(g.byText('#setChips .chip', 'Secured')); await sleep(80);
+  const row = () => g.q(`.setrow[data-set="${s.id}"]`); if (!row().querySelector('.setbody')) { await g.click(row().querySelector('[data-act="toggle-set"]')); await sleep(80); }
+  await g.click(row().querySelector(`[data-act="give-part"][data-claim="${ids.C}"]`)); await sleep(80);
+  const f = row().querySelector('form[data-form="give"]'); assert.ok(f, 'the handle box opens'); f.elements.handle.value = '@' + to; await g.submit(f); await sleep(500); await g.settle();
+  assert.equal((await theSet(item)).parts.find((p) => p.member === 'C').handle, to);
+  assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
+});

@@ -174,3 +174,26 @@ test('SCREEN: the Refunds section records and undoes a refund; the fees-as-well 
   await api('PUT', '/api/admin/markup', { fees: false });
   assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
 });
+
+test('FEES ON PROXY PAYMENTS: a fee on a payment to a proxy counts as money out once it is paid, shows in the bank check and the download, can be set on screen; refused for non-GOMs or too many pennies', async () => {
+  const h = u('pf'), cookie = await joinerSession(app, `${h}@x.com`, h);
+  const go = (await api('POST', '/api/admin/orders', { groupId: w.group, title: u('PF GO '), proxy: 'FinProxy' })).json.id;
+  const it = (await api('POST', `/api/admin/orders/${go}/items`, { type: 'normal', title: u('PF '), price: 8 })).json.id; await claimAndSecure(app, admin, h, it);
+  assert.equal((await api('PUT', '/api/admin/finance/bank', { opening: 100, openingDate: '2020-01-01', actual: null })).status, 200);
+  const lp = await api('POST', '/api/admin/proxy/payments', { proxy: 'FinProxy', keys: [`item:${it}`], paid: false, amount: 8 }); assert.equal(lp.status, 201, lp.text);
+  const sum = async () => (await api('GET', '/api/admin/finance/summary')).json;
+  assert.equal((await api('PUT', `/api/admin/finance/proxy-payments/${lp.json.id}/fee`, { fee: 0.5 }, cookie)).status, 403);
+  assert.equal((await api('PUT', `/api/admin/finance/proxy-payments/${lp.json.id}/fee`, { fee: -1 })).status, 400);
+  assert.equal((await api('PUT', '/api/admin/finance/proxy-payments/99999999/fee', { fee: 1 })).status, 404);
+  const before = (await sum()).check.expected;
+  assert.equal((await api('PUT', `/api/admin/finance/proxy-payments/${lp.json.id}/fee`, { fee: 0.5 })).status, 200);
+  assert.equal((await sum()).check.expected, before, 'not counted while the payment is not paid');
+  assert.equal((await api('PATCH', `/api/admin/proxy/payments/${lp.json.id}`, { paid: true })).status, 200);
+  const after = await sum(); assert.equal(after.check.expected, Math.round((before - 8 - 0.5) * 100) / 100, 'amount and fee both come off'); assert.equal(after.check.proxyFees >= 0.5, true);
+  const row = (await api('GET', '/api/admin/finance/proxy-payments')).json.payments.find((p) => p.id === lp.json.id); assert.deepEqual([row.fee, row.amount, row.paid], [0.5, 8, true]);
+  const csv = (await app.api('GET', '/api/admin/finance/export/proxy-payments', undefined, admin)); assert.match(csv.text, /Fee \(GBP\)/); assert.match(csv.text, /,8\.00,0\.50/);
+  const g = await gomPage(app, admin); await sleep(100); await g.settle(); await g.click(g.byText('#tabs button', 'Finance')); await sleep(400); await g.settle();
+  const d = g.q('details[data-sec="fees"]') || g.q('[data-pxfee-row]')?.closest('details'); if (d) d.open = true;
+  const inp = g.q(`[data-pxfee-row="${lp.json.id}"] input`); assert.ok(inp, 'the fee box is on screen'); inp.value = '0.75'; inp.dispatchEvent(new g.window.Event('change', { bubbles: true })); await sleep(500); await g.settle();
+  assert.equal((await api('GET', '/api/admin/finance/proxy-payments')).json.payments.find((p) => p.id === lp.json.id).fee, 0.75); g.close();
+});

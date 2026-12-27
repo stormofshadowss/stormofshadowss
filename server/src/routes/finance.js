@@ -56,6 +56,18 @@ export function financeRoutes(app, { pool }) {
     res.json({ ok: true });
   }));
 
+  // fees you were charged when paying a proxy (counted once the payment is marked paid)
+  app.get('/api/admin/finance/proxy-payments', admin, wrap(async (req, res) => {
+    const [rows] = await pool.query('SELECT pp.id, pp.summary, pp.amount, pp.fee, pp.is_paid AS paid, pp.paid_at AS paidAt, pp.created_at AS logged, p.name AS proxy FROM proxy_payments pp JOIN proxies p ON p.id = pp.proxy_id ORDER BY pp.id DESC LIMIT 60');
+    res.json({ payments: rows.map((r) => ({ ...r, paid: !!r.paid, amount: r.amount === null ? null : Number(r.amount), fee: Number(r.fee) })) });
+  }));
+  app.put('/api/admin/finance/proxy-payments/:id/fee', admin, wrap(async (req, res) => {
+    const b = z.object({ fee: money }).parse(req.body);
+    const [[p]] = await pool.query('SELECT amount FROM proxy_payments WHERE id = ?', [Number(req.params.id)]); if (!p) throw notFound('No such proxy payment');
+    await pool.query('UPDATE proxy_payments SET fee = ? WHERE id = ?', [b.fee, Number(req.params.id)]);
+    res.json({ ok: true });
+  }));
+
   // what a parcel cost to post, against what the joiner was charged for postage
   app.get('/api/admin/finance/parcels', admin, wrap(async (req, res) => {
     const [rows] = await pool.query("SELECT p.id, p.method, p.status, p.shipped_date AS shippedDate, p.doms_total AS charged, p.postage_cost AS cost, j.instagram_handle AS handle FROM parcels p JOIN joiners j ON j.id = p.joiner_id WHERE p.status IN ('shipped','received') ORDER BY p.id DESC LIMIT 60");
@@ -141,8 +153,8 @@ export function financeRoutes(app, { pool }) {
       return toCsv(['Payment ID', 'Date confirmed', 'Handle', 'Method', 'Reference', 'Amount (GBP)', 'Fee taken (GBP)', 'Net received (GBP)', 'Order', 'Said extra (GBP)', 'Extra treated as'], r.map((x) => [x.id, day(x.at), x.handle, x.method, x.reference, Number(x.amount).toFixed(2), Number(x.fee).toFixed(2), (Number(x.amount) - Number(x.fee)).toFixed(2), x.orderTitle || 'all outstanding', x.overpay === null ? '' : Number(x.overpay).toFixed(2), x.choice || '']));
     },
     'proxy-payments': async (f, t) => {
-      const [r] = await pool.query(`SELECT pp.id, pp.created_at AS logged, pp.paid_at AS paidAt, pp.is_paid AS paid, p.name AS proxy, pp.summary, pp.amount FROM proxy_payments pp JOIN proxies p ON p.id = pp.proxy_id WHERE DATE(COALESCE(pp.paid_at, pp.created_at)) BETWEEN ? AND ? ORDER BY COALESCE(pp.paid_at, pp.created_at), pp.id`, [f, t]);
-      return toCsv(['Payment ID', 'Date logged', 'Date paid', 'Paid?', 'Proxy', 'Summary', 'Amount (GBP)'], r.map((x) => [x.id, day(x.logged), day(x.paidAt), x.paid ? 'yes' : 'no', x.proxy, x.summary, x.amount === null ? '' : Number(x.amount).toFixed(2)]));
+      const [r] = await pool.query(`SELECT pp.id, pp.created_at AS logged, pp.paid_at AS paidAt, pp.is_paid AS paid, p.name AS proxy, pp.summary, pp.amount, pp.fee FROM proxy_payments pp JOIN proxies p ON p.id = pp.proxy_id WHERE DATE(COALESCE(pp.paid_at, pp.created_at)) BETWEEN ? AND ? ORDER BY COALESCE(pp.paid_at, pp.created_at), pp.id`, [f, t]);
+      return toCsv(['Payment ID', 'Date logged', 'Date paid', 'Paid?', 'Proxy', 'Summary', 'Amount (GBP)', 'Fee (GBP)'], r.map((x) => [x.id, day(x.logged), day(x.paidAt), x.paid ? 'yes' : 'no', x.proxy, x.summary, x.amount === null ? '' : Number(x.amount).toFixed(2), Number(x.fee).toFixed(2)]));
     },
     'sales-and-markup': async (f, t) => {
       const [r] = await pool.query(`SELECT c.id, c.created_at AS at, j.instagram_handle AS handle, go.title AS orderTitle, c.label, c.status, cc.cost, cc.paid, cc.markup_pct AS pct
@@ -174,7 +186,7 @@ export function financeRoutes(app, { pool }) {
       const [[tips]] = await pool.query("SELECT COALESCE(SUM(amount), 0) AS n FROM credit_ledger WHERE kind = 'tip' AND DATE(created_at) BETWEEN ? AND ?", [f, t]);
       const [[mk]] = await pool.query(`SELECT COALESCE(SUM(cc.cost - ROUND(cc.cost / (1 + cc.markup_pct / 100), 2)), 0) AS n FROM claim_costs cc JOIN claims c ON c.id = cc.claim_id WHERE cc.category = 'initials' AND cc.markup_pct IS NOT NULL AND c.status <> 'cancelled' AND DATE(c.created_at) BETWEEN ? AND ?`, [f, t]);
       const [[pg]] = await pool.query("SELECT COALESCE(SUM(doms_total), 0) AS n FROM parcels WHERE status IN ('shipped','received') AND shipped_date BETWEEN ? AND ?", [f, t]);
-      const rows = [['Period', `${f} to ${t}`], ['Payments received', m.received], ['Fees taken by payment services', m.paymentFees], ['Paid to proxies (paid payments with an amount)', m.proxyPaid], ['Proxy payments marked paid with no amount', m.proxyPaidMissingAmount], ['Expenses', m.expenses], ['Parcel postage costs', m.postage], ['Credit paid back to joiners (refunds)', m.refunds],
+      const rows = [['Period', `${f} to ${t}`], ['Payments received', m.received], ['Fees taken by payment services', m.paymentFees], ['Paid to proxies (paid payments with an amount)', m.proxyPaid], ['Fees charged on paying proxies', m.proxyFees], ['Proxy payments marked paid with no amount', m.proxyPaidMissingAmount], ['Expenses', m.expenses], ['Parcel postage costs', m.postage], ['Credit paid back to joiners (refunds)', m.refunds],
         ['Postage charged to joiners (shipped parcels)', Number(pg.n)], ['Extras treated as tips', Number(tips.n)], ['Markup added to claims made in the period', Number(mk.n)], ['Cash in minus cash out', m.net]];
       return toCsv(['Item', 'Value (GBP unless a count)'], rows.map(([k, v]) => [k, typeof v === 'number' ? v.toFixed(2) : v]));
     },
