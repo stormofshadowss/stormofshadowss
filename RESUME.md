@@ -328,3 +328,5 @@ Long steps (the full test run, the deliberate-break runs) used to be cut off bet
 - E123: POST /api/admin/sets/:id/unsecure + Un-secure button (public/gom/sets.js); test set-unsecure.test.js
 - E124: proxy_payments.fee (migration 063); GET/PUT /api/admin/finance/proxy-payments[/:id/fee]; moneyBetween.proxyFees
 - E125: POST /api/admin/sets/:id/give + 'Give to someone else' (public/gom/sets.js)
+- E126: parcels.package_weight_g (migration 064); PUT /api/admin/parcels/:id/weight; weight box in public/gom/packing.js; column in finance postage table
+- E127: proxy_payment_items.on_hand (migration 065); PUT .../items/:itemId/on-hand; tick in public/gom/proxy.js; lib/proxy-history.js honours it

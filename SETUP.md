@@ -965,3 +965,11 @@ Finance → Payment fees now has a second table, **Fees on payments to proxies**
 ## E125 — Give a secured part to someone else
 
 On the Sets tab, a secured part has **Give to someone else** next to Un-secure: type a handle and press *Give it*. It works even when the card has been ordered or is on a proxy payment. The first person's payment on that part goes back into their credit; the part keeps its place, price and stage, becomes the new person's confirmed claim (they owe it, any credit they hold is applied), and nobody is emailed. Refused if the part is in a parcel, has a cancel request waiting, or the handle is blocked/invalid. API: `POST /api/admin/sets/:id/give {claimId, handle}`. No migration.
+
+## E126 — Parcel weight on the packing list
+
+Each parcel card on the Packing tab (any stage except cancelled) has a **Parcel weight** box under the checklist. Type grams (`850`) or kilograms (`1.2kg`); it saves as you leave the box, without redrawing the card, and stays on the parcel after it's packed or shipped so you can use it when you get the postage quote later. The weight also shows as a column in Finance → Postage costs. This is the weight of the whole parcel, separate from the per-person "You weighed (g)" boxes used to split fees on shared parcels. API: `PUT /api/admin/parcels/:id/weight {grams|null}`; migration 064 adds `parcels.package_weight_g`.
+
+## E127 — "On hand" tick on the Proxy page
+
+Proxy → Ordered from → open "What it covered": each line has an **On hand** tick. Tick it when the goods are here even though the claims' stages don't show it (e.g. they were moved along wrongly): everything that line covered counts as arrived, so the payment stops showing "Chase" / "still waiting". It only changes this view — the claims' own stages are not touched. Untick to go back to the computed state. API: `PUT /api/admin/proxy/payments/:id/items/:itemId/on-hand {onHand}`; migration 065 adds `proxy_payment_items.on_hand`.

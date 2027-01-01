@@ -144,6 +144,15 @@ export function proxyRoutes(app, { pool }) {
     res.json({ ok: true });
   }));
 
+  // ON HAND: tick a line of a payment as on hand when its claims' stages don't show it (they were moved along wrongly). It only changes the "Ordered from" view, never the claims.
+  app.put('/api/admin/proxy/payments/:id/items/:itemId/on-hand', admin, wrap(async (req, res) => {
+    const b = z.object({ onHand: z.boolean() }).parse(req.body);
+    const [r] = await pool.query('UPDATE proxy_payment_items SET on_hand = ? WHERE proxy_payment_id = ? AND item_id = ?', [b.onHand ? 1 : 0, Number(req.params.id), Number(req.params.itemId)]);
+    if (!r.affectedRows) throw notFound('That item is not on this payment');
+    await audit(pool, req.account.id, 'proxy.on_hand', 'proxy_payment', Number(req.params.id), { item: Number(req.params.itemId), onHand: b.onHand });
+    res.json({ ok: true });
+  }));
+
   // Logged by mistake: remove it, and its sets and items become available to log again.
   app.delete('/api/admin/proxy/payments/:id', admin, wrap(async (req, res) => {
     const id = Number(req.params.id);

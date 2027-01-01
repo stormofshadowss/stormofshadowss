@@ -70,7 +70,7 @@ export function financeRoutes(app, { pool }) {
 
   // what a parcel cost to post, against what the joiner was charged for postage
   app.get('/api/admin/finance/parcels', admin, wrap(async (req, res) => {
-    const [rows] = await pool.query("SELECT p.id, p.method, p.status, p.shipped_date AS shippedDate, p.doms_total AS charged, p.postage_cost AS cost, j.instagram_handle AS handle FROM parcels p JOIN joiners j ON j.id = p.joiner_id WHERE p.status IN ('shipped','received') ORDER BY p.id DESC LIMIT 60");
+    const [rows] = await pool.query("SELECT p.id, p.method, p.status, p.shipped_date AS shippedDate, p.doms_total AS charged, p.postage_cost AS cost, p.package_weight_g AS weightG, j.instagram_handle AS handle FROM parcels p JOIN joiners j ON j.id = p.joiner_id WHERE p.status IN ('shipped','received') ORDER BY p.id DESC LIMIT 60");
     res.json({ parcels: rows.map((r) => ({ ...r, charged: r.charged === null ? null : Number(r.charged), cost: r.cost === null ? null : Number(r.cost) })) });
   }));
   app.put('/api/admin/finance/parcels/:id/postage', admin, wrap(async (req, res) => {

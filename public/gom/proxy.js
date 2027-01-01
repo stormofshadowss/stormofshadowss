@@ -41,7 +41,7 @@
   const viewSwitch = () => `<div class="chips" id="pxView" role="group" aria-label="Proxy view"><button type="button" class="chip ${view === 'payments' ? 'on' : ''}" data-act="px-view" data-view="payments" aria-pressed="${view === 'payments'}">Payments</button><button type="button" class="chip ${view === 'history' ? 'on' : ''}" data-act="px-view" data-view="history" aria-pressed="${view === 'history'}">Ordered from${hist.totals.toChase ? ` <span class="pill warn" data-chase-pill>${hist.totals.toChase} to chase</span>` : ''}</button></div>`;
   const histPay = (p) => `<div class="card" data-hist="${p.id}" style="background:var(--paper)"><div class="row"><div><strong>${esc(p.summary || 'Payment')}</strong> <span class="sub">${p.paid ? `paid ${fmtDate(p.paidOn || p.loggedOn)}` : `logged ${fmtDate(p.loggedOn)} — not paid yet`}</span>
       <div style="margin-top:4px">${p.covered === 0 ? '<span class="sub">Nothing left on it (its claims were cancelled).</span>' : p.complete ? `<span class="pill ok" data-complete>All ${p.covered} arrived</span>` : `<span class="pill ${p.chase ? 'warn' : ''}" data-progress>${p.arrived} of ${p.covered} arrived</span>${p.chase ? ` <span class="pill warn" data-chase>Chase — paid ${p.days} day${p.days === 1 ? '' : 's'} ago</span>` : p.paid ? ` <span class="sub">paid ${p.days} day${p.days === 1 ? '' : 's'} ago</span>` : ''}`}</div></div></div>
-      <details style="margin-top:6px"><summary class="sub">What it covered (${p.items.length} item${p.items.length === 1 ? '' : 's'})</summary>${p.items.map((i) => `<div class="sub" data-hist-item>${esc(i.label)} — ${i.covered ? `${i.arrived} of ${i.covered} arrived` : 'none left'}</div>`).join('')}</details></div>`;
+      <details style="margin-top:6px"><summary class="sub">What it covered (${p.items.length} item${p.items.length === 1 ? '' : 's'})</summary>${p.items.map((i) => `<div class="sub" data-hist-item style="display:flex; gap:10px; align-items:center; flex-wrap:wrap"><span>${esc(i.label)} — ${i.covered ? `${i.arrived} of ${i.covered} arrived` : 'none left'}</span>${i.covered ? `<label class="chk" style="display:inline-flex; margin:0" title="Tick this if it is here even though it doesn't show as arrived"><input type="checkbox" data-px-onhand data-pay="${p.id}" data-item="${i.itemId}" ${i.onHand ? 'checked' : ''}> On hand</label>` : ''}</div>`).join('')}</details></div>`;
   function historyCard() {
     const keep = (p) => histFilter === 'chase' ? p.chase : histFilter === 'waiting' ? p.waiting > 0 : true;
     const groups = hist.proxies.map((g) => ({ ...g, shown: g.payments.filter(keep) })).filter((g) => g.shown.length);
@@ -113,6 +113,14 @@
   }
 
   async function onChange(e) {
+    if (e.target.matches?.('input[data-px-onhand]')) {
+      const t = e.target, open = [...root.querySelectorAll('[data-hist] details[open]')].map((d) => d.closest('[data-hist]').dataset.hist);
+      const r = await api('PUT', `/api/admin/proxy/payments/${t.dataset.pay}/items/${t.dataset.item}/on-hand`, { onHand: t.checked });
+      if (!r.ok) { t.checked = !t.checked; return GOM.toast(errText(r), true); }
+      const h = await api('GET', '/api/admin/proxy/history'); hist = h.json || hist; draw(); GOM.refreshBadges();
+      for (const id of open) { const d = root.querySelector(`[data-hist="${id}"] details`); if (d) d.open = true; }
+      return;
+    }
     if (e.target.dataset.proxySelf) {
       const r = await api('PATCH', `/api/admin/proxies/${e.target.dataset.proxySelf}`, { isSelf: e.target.checked });
       if (!r.ok) { e.target.checked = !e.target.checked; return GOM.toast(errText(r), true); }

@@ -43,6 +43,12 @@
         ${f.bias ? box('bias', f.biasChecked, `Bias name for @${esc(f.handle)} checked — <strong>${esc(f.bias)}</strong> <span class="sub">(for their thank-you card)</span>`, null, f.handle) : ''}`).join('')}</div>`;
   }
 
+  // What the whole parcel weighed — typed once while packing (grams, or "1.2kg"), shown whatever stage the parcel is at so the postage quote can be done later.
+  const kg = (g) => (g >= 1000 ? `${(g / 1000).toFixed(g % 10 ? 3 : 2).replace(/0+$/, '').replace(/\.$/, '')} kg` : `${g} g`);
+  const weightBox = (p) => p.status === 'cancelled' ? '' : `<div data-pkgweight-box style="margin-top:10px"><label style="margin:0">Parcel weight</label>
+      <div class="btn-row" style="margin:4px 0 0; align-items:center"><input data-pkgweight type="text" inputmode="decimal" value="${p.packageWeightG ?? ''}" placeholder="e.g. 850 or 1.2kg" style="max-width:150px" aria-label="Weight of parcel ${p.id}"> <span class="sub" data-pkgweight-show>${p.packageWeightG ? `${kg(p.packageWeightG)} — saved` : 'Not weighed yet'}</span></div>
+      <div class="sub" style="margin-top:2px">Type it in grams (850) or kilograms (1.2kg). Handy later when you get the postage quote.</div></div>`;
+
   // Updates the counter and the Mark packed button in place — no redraw, so fees you've typed are never lost.
   function refreshChecklist(card, p) {
     $('[data-count]', card).textContent = `${checkDone(p)} of ${checkTotal(p)} ticked`;
@@ -77,6 +83,7 @@
         <div class="span2">${p.status === 'requested' ? checklist(p) : `<label>Items</label><ul style="margin:0; padding-left:18px; list-style:none">${p.items.map((i) => `<li>${i.packed ? '✓ ' : ''}${esc(i.label)}${tag(p, i)}${showOrders ? ` <span class="sub" data-order-name>— from ${esc(i.orderTitle || 'Shop (on hand)')}</span>` : ''}</li>`).join('')}</ul>`}${p.notes ? `<div data-packing-notes class="card" style="margin:12px 0 0; border:2px solid var(--warn-line); background:var(--warn-bg); color:var(--warn-ink)"><strong>Packing notes</strong><div style="white-space:pre-wrap; margin-top:4px">${esc(p.notes)}</div></div>` : ''}</div></div>
       <div class="sub" style="margin-top:8px">${p.bias ? `<div><strong>Bias (thank-you card):</strong> ${esc(p.bias)}</div>` : ''}
         <div><strong>Personalised Lomo:</strong> ${p.lomoName ? `${esc(p.lomoName)} <span class="pill ${p.lomoSource === 'custom' ? 'warn' : ''}">${p.lomoSource === 'custom' ? 'a name they chose' : 'their delivery name'}</span>` : 'no name given'}</div>${friendBits}</div>
+      ${weightBox(p)}
       <div data-combine-slot></div>
       ${actions(p)}</div>`;
   }
@@ -275,6 +282,16 @@
   async function onChange(e) {
     if (e.target.matches?.('input[data-pick]')) { combine.pick = Number(e.target.value); return showCombine(combine.id); }
     if (e.target.matches?.('input[data-combine-ok]')) { combine.ok = e.target.checked; return showCombine(combine.id); }
+    if (e.target.matches?.('input[data-pkgweight]')) {
+      const inp = e.target, card = inp.closest('[data-parcel]'), id = Number(card.dataset.parcel), show = $('[data-pkgweight-show]', card), raw = inp.value.trim().toLowerCase().replace(/\s+/g, '');
+      let grams = null;
+      if (raw !== '') { const m = raw.match(/^(\d+(?:\.\d+)?)(kg|g)?$/); if (!m) { show.textContent = 'Type a weight like 850 or 1.2kg'; return; } grams = Math.round(Number(m[1]) * (m[2] === 'kg' ? 1000 : 1)); }
+      if (grams !== null && (grams < 1 || grams > 5000000)) { show.textContent = 'That weight looks wrong'; return; }
+      const r = await api('PUT', `/api/admin/parcels/${id}/weight`, { grams });
+      if (!r.ok) { show.textContent = errText(r); return; }
+      const p = parcels.find((x) => x.id === id); if (p) p.packageWeightG = grams;
+      inp.value = grams ?? ''; show.textContent = grams ? `${kg(grams)} — saved` : 'Not weighed yet'; return;
+    }
     const box = e.target.closest('input[data-tick]'); if (!box) return;
     const card = box.closest('[data-parcel]'), id = Number(card.dataset.parcel), p = parcels.find((x) => x.id === id);
     const kind = box.dataset.tick, on = box.checked;

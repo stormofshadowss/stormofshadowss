@@ -183,7 +183,7 @@ export function adminRoutes(app, { pool, notifier }) {
     const [parcels] = await pool.query(
       `SELECT p.id, p.joiner_id AS joinerId, j.instagram_handle AS handle, (j.verified_at IS NOT NULL) AS handleVerified, p.method, p.tracking_no AS trackingNo, p.declared_value AS declaredValue, p.notes, p.bias, p.lomo_name AS lomoName, p.lomo_source AS lomoSource, p.status,
               p.requested_at, p.paused_at, TIMESTAMPDIFF(DAY, p.paused_at, NOW(3)) AS pausedDays, p.doms_total AS domsTotal, p.packaging_total AS packagingTotal, p.packed_date AS packedDate, p.shipped_date AS shippedDate, p.received_date AS receivedDate,
-              p.address_checked_at AS addressCheckedAt, p.lomo_checked_at AS lomoCheckedAt, p.bias_checked_at AS biasCheckedAt, p.fee_split AS feeSplitSetting, p.weight_g AS weightG, p.fees_check_needed AS feesCheckNeeded,
+              p.address_checked_at AS addressCheckedAt, p.lomo_checked_at AS lomoCheckedAt, p.bias_checked_at AS biasCheckedAt, p.fee_split AS feeSplitSetting, p.weight_g AS weightG, p.package_weight_g AS packageWeightG, p.fees_check_needed AS feesCheckNeeded,
               ad.full_name AS deliveryName, ad.address AS deliveryAddress, ad.phone AS deliveryPhone, ad.email AS deliveryEmail
          FROM parcels p JOIN joiners j ON j.id = p.joiner_id LEFT JOIN addresses ad ON ad.joiner_id = j.id
         WHERE ${q ? "p.status <> 'cancelled' AND (p.id = ? OR j.instagram_handle LIKE ? OR p.tracking_no LIKE ?)" : status === 'paused' ? "p.status = 'requested' AND p.paused_at IS NOT NULL" : status === 'requested' ? 'p.status = ? AND p.paused_at IS NULL' : 'p.status = ?'} ORDER BY ${q ? '(p.id = ?) DESC, p.id DESC' : 'p.requested_at, p.id'}`, q ? [Number(q) || 0, like, like, Number(q) || 0] : status === 'paused' ? [] : [status]);   // a search puts the exact parcel number first
@@ -331,6 +331,18 @@ export function adminRoutes(app, { pool, notifier }) {
   app.delete('/api/admin/parcels/:id/companion', admin, wrap(async (req, res) => {          // take back an invitation nobody has accepted
     await withTx(pool, async (conn) => { await withdrawInvitation(conn, { parcelId: Number(req.params.id), handle: req.query.friend || null }); await audit(conn, req.account.id, 'parcel.invitation_removed', 'parcel', Number(req.params.id)); });
     res.json({ ok: true });
+  }));
+
+  // What the whole parcel weighed (grams) — noted while packing so the postage quote can be done later without weighing it again. null clears it.
+  app.put('/api/admin/parcels/:id/weight', admin, wrap(async (req, res) => {
+    const b = z.object({ grams: z.number().int().min(1).max(5_000_000).nullable() }).parse(req.body);
+    const id = Number(req.params.id);
+    const [[p]] = await pool.query('SELECT id, status FROM parcels WHERE id = ?', [id]);
+    if (!p) throw notFound('No such parcel');
+    if (p.status === 'cancelled') throw conflict('That parcel is cancelled', 'bad_state');
+    await pool.query('UPDATE parcels SET package_weight_g = ? WHERE id = ?', [b.grams, id]);
+    await audit(pool, req.account.id, 'parcel.weight', 'parcel', id, { grams: b.grams });
+    res.json({ ok: true, grams: b.grams });
   }));
 
   // How a shared parcel's fees are split between its people, and each person's weight. mode: "auto" (by weight for worldwide postage, equally for UK), "equal", or "weight".
