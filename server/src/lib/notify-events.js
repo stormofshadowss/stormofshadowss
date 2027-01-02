@@ -10,6 +10,7 @@ export const NOTIFY_EVENTS = [
   { key: 'itemsReady', label: 'More of my items are ready, and I can add them to my shipping request' },
   { key: 'pauseReminder', label: 'A reminder when my paused shipping request has been paused for a month' },
   { key: 'sourcingDecided', label: 'The GOM finds — or can\'t find — something I asked her to source' },
+  { key: 'orderUpdate', label: 'The GOM posts an update about a group order or item I claimed' },
   { key: 'orderCancelled', label: 'A group order or item I claimed is cancelled', optIn: true },
 ];
 export const EVENT_KEYS = NOTIFY_EVENTS.map((e) => e.key);

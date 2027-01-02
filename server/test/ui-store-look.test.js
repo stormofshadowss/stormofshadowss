@@ -107,9 +107,9 @@ test('THE BASKET AND DONE PAGES CONTINUE THE STEPS: 2 Check is current, the clai
   p.close();
 });
 
-test('THE BOTTOM BAR (phones): Home, Basket with a count, My orders — on the shop and on My orders; the active one is marked; the count follows the basket', async () => {
+test('THE BOTTOM BAR (phones): Home, Basket with a count, Updates, My orders — on the shop and on My orders; the active one is marked; the count follows the basket', async () => {
   const p = await shop(); const bar = () => p.q('#bottomBar');
-  assert.deepEqual(p.qa('a', bar()).map((a) => p.text(a).replace(/\d+$/, '')), ['Home', 'Basket', 'My orders']); assert.ok(p.q('a[data-nav="shop"]', bar()).classList.contains('on'));
+  assert.deepEqual(p.qa('a', bar()).map((a) => p.text(a).replace(/\d+$/, '')), ['Home', 'Basket', 'Updates', 'My orders']); assert.ok(p.q('a[data-nav="shop"]', bar()).classList.contains('on'));
   assert.equal(p.q('.cnt', bar()).hidden, true, 'no count on an empty basket'); assert.match(p.q('a[data-nav="my"]', bar()).getAttribute('href'), /\/my\.html$/);
   await go(p, `#/order/${G.soon}`); await p.click(p.q(`[data-item-card="${G.simple}"] [data-act="inc"]`)); await p.click(p.q(`[data-item-card="${G.simple}"] [data-act="inc"]`));
   assert.equal(p.q('.cnt', bar()).hidden, false); assert.equal(p.text(p.q('.cnt', bar())), '2');

@@ -973,3 +973,13 @@ Each parcel card on the Packing tab (any stage except cancelled) has a **Parcel 
 ## E127 — "On hand" tick on the Proxy page
 
 Proxy → Ordered from → open "What it covered": each line has an **On hand** tick. Tick it when the goods are here even though the claims' stages don't show it (e.g. they were moved along wrongly): everything that line covered counts as arrived, so the payment stops showing "Chase" / "still waiting". It only changes this view — the claims' own stages are not touched. Untick to go back to the computed state. API: `PUT /api/admin/proxy/payments/:id/items/:itemId/on-hand {onHand}`; migration 065 adds `proxy_payment_items.on_hand`.
+
+## E128 — Updates
+
+**Updates** tab in the GOM admin: post how a group order (or one item in it) is getting on — pick the order, optionally one item, a status (Waiting on the supplier, Shipped out by the supplier, On its way to the proxy, Arrived at the proxy, On its way to me, On hand — ready to ship, Delayed, Problem, General update) and an optional note. Tick "Also email the people who have a claim on it" to email everyone with a live claim on that order (or item); it's off by default, goes only to people with emails on, and respects a new per-person switch "The GOM posts an update about a group order or item I claimed". Posted updates can be edited (status/note) or deleted.
+
+Joiners see them on the public **Updates** page (`/updates.html`, filter by order; in the header and phone bottom bar), as "Latest updates" on the group order page, and under **Updates** in My orders (only orders/items they've claimed in, private orders included). Private, hidden-group and cancelled orders never appear on the public page. Migration 066 (`order_updates`); API under `/api/admin/updates`, `/api/updates`, `/api/my/updates`.
+
+### E129 — Automatic updates
+
+Updates now also fill themselves in from the stages of each item's confirmed claims (worked out live, nothing to maintain): **ordered via proxy / warehouse** → "Waiting on the supplier"; **arrived at proxy / warehouse** → "Arrived at the proxy/warehouse"; **shipping requested / enroute to GOM** → "On its way to me". An item drops off the Updates page as soon as none of its claims is in one of those stages (i.e. it's on hand). If an item is part ordered, part arrived, the note says how many are where ("1 waiting on the supplier · 1 arrived at the proxy/warehouse"). They appear on the public page, the group order page, My orders (items you claimed) and, read-only, in the admin Updates tab under "Automatic". They are never emailed. The wording "Arrived at the proxy" / "On its way to the proxy" now reads "…proxy/warehouse". No migration.

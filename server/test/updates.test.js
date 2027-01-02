@@ -1,0 +1,92 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startApp, seed, claimAndSecure, joinerSession } from './helpers.js';
+import { gomPage, openPage } from './ui.helpers.js';
+
+// UPDATES: the GOM posts how a group order (or one item) is getting on; joiners read it (public page, order page, My orders); optional email to those with a claim on it.
+let app, admin, w, N = 0;
+before(async () => { app = await startApp(); admin = await app.adminLogin(); w = await seed(app, admin); });
+after(async () => { await app.stop(); });
+const api = (m, p, b, c) => app.api(m, p, b, c === undefined ? admin : c);
+const fresh = (p = 'up') => `${p}${++N}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const mails = (email) => app.mailer.outbox.filter((m) => m.to === email && /Update:/.test(m.subject));
+async function order(opts = {}) {
+  const go = (await api('POST', '/api/admin/orders', { groupId: w.group, title: fresh('Upd GO '), proxy: 'Sam', ...opts })).json.id;
+  const a = (await api('POST', `/api/admin/orders/${go}/items`, { type: 'normal', title: fresh('Card A '), price: 5 })).json.id, b = (await api('POST', `/api/admin/orders/${go}/items`, { type: 'normal', title: fresh('Card B '), price: 5 })).json.id;
+  return { go, a, b };
+}
+async function joiner(opt = true) { const h = fresh(), email = `${h}@x.com`, cookie = await joinerSession(app, email, h); if (opt) await app.api('PUT', '/api/my/notifications', { enabled: true }, cookie); return { h, email, cookie }; }
+
+test('POSTING: order-wide or about one item, a status and a note; edited and deleted; validated; the GOM only', async () => {
+  const { go, a, b } = await order(), other = await order();
+  assert.equal((await api('POST', '/api/admin/updates', { orderId: go, status: 'to_proxy' }, null)).status, 401);
+  const r1 = await api('POST', '/api/admin/updates', { orderId: go, status: 'waiting_supplier', note: 'Supplier says next week' }); assert.equal(r1.status, 201, r1.text);
+  const r2 = await api('POST', '/api/admin/updates', { orderId: go, itemId: a, status: 'shipped_supplier' }); assert.equal(r2.status, 201);
+  for (const bad of [{ orderId: go, status: 'nonsense' }, { orderId: go, itemId: other.a, status: 'info', note: 'x' }, { orderId: go, status: 'info' }, { orderId: go, status: 'delayed', note: 'x'.repeat(1001) }]) assert.equal((await api('POST', '/api/admin/updates', bad)).status, 400, JSON.stringify(bad).slice(0, 60));
+  assert.equal((await api('POST', '/api/admin/updates', { orderId: 99999999, status: 'delayed' })).status, 404);
+  const list = (await api('GET', '/api/admin/updates')).json.updates.filter((u) => u.orderId === go); assert.deepEqual(list.map((u) => [u.label, u.itemId]), [['Shipped out by the supplier', a], ['Waiting on the supplier', null]]);
+  assert.equal((await api('PATCH', `/api/admin/updates/${r1.json.id}`, { status: 'at_proxy', note: 'Arrived!' })).status, 200);
+  const u1 = (await api('GET', '/api/admin/updates')).json.updates.find((u) => u.id === r1.json.id); assert.deepEqual([u1.status, u1.note, !!u1.editedAt], ['at_proxy', 'Arrived!', true]);
+  assert.equal((await api('PATCH', `/api/admin/updates/${r1.json.id}`, {})).status, 400); assert.equal((await api('PATCH', `/api/admin/updates/${r1.json.id}`, { itemId: other.a })).status, 400);
+  assert.equal((await api('DELETE', `/api/admin/updates/${r2.json.id}`)).status, 200); assert.equal((await api('DELETE', `/api/admin/updates/${r2.json.id}`)).status, 404);
+  const c = (await joiner(false)).cookie; assert.equal((await api('GET', '/api/admin/updates', undefined, c)).status, 403); assert.equal((await api('GET', '/api/admin/updates/options')).json.orders.find((o) => o.id === go).items.length, 2); void b;
+});
+
+test('WHO SEES WHAT: the public feed hides private, cancelled and hidden-group orders; My orders shows an update only to people with a live claim on that order (and that item, if it is about one item)', async () => {
+  const pub = await order(), priv = await order({ isPrivate: true });
+  const mk = (o, body) => api('POST', '/api/admin/updates', { orderId: o.go, ...body });
+  const pu = (await mk(pub, { status: 'delayed', note: 'public one' })).json.id, pa = (await mk(pub, { itemId: pub.a, status: 'at_proxy' })).json.id, pr = (await mk(priv, { status: 'info', note: 'private one' })).json.id;
+  const feed = async () => (await api('GET', '/api/updates', undefined, null)).json.updates.map((u) => u.id);
+  let f = await feed(); assert.deepEqual([f.includes(pu), f.includes(pa), f.includes(pr)], [true, true, false]);
+  const only = (await api('GET', `/api/updates?order=${pub.go}`, undefined, null)).json.updates; assert.deepEqual(only.map((u) => u.id).sort(), [pa, pu].sort()); assert.equal('emailed' in only[0], false, 'public rows do not carry GOM-only fields');
+  const x = await joiner(false), y = await joiner(false), z = await joiner(false);
+  await claimAndSecure(app, admin, x.h, pub.a); await claimAndSecure(app, admin, y.h, pub.b); { const cr = await api('POST', '/api/admin/claims/add', { handle: z.h, status: 'confirmed', lines: [{ itemId: priv.a }] }); assert.equal(cr.status, 201, cr.text); }
+  const my = async (j) => (await api('GET', '/api/my/updates', undefined, j.cookie)).json.updates.map((u) => u.id);
+  assert.deepEqual((await my(x)).sort(), [pa, pu].sort(), 'claimed item A: order-wide + item A'); assert.deepEqual(await my(y), [pu], 'claimed item B: the order-wide one only'); assert.deepEqual(await my(z), [pr], 'private orders show to the people in them');
+  assert.equal((await api('GET', '/api/my/updates', undefined, null)).status, 401);
+  const title = (await api('GET', '/api/admin/updates/options')).json.orders.find((o) => o.id === pub.go).title; assert.equal((await api('POST', `/api/admin/orders/${pub.go}/cancel`, { confirm: title })).status, 200, 'cancel'); f = await feed(); assert.equal(f.includes(pu), false, 'a cancelled order\'s updates are gone from the feed');
+});
+
+test('EMAIL: only when ticked; only people with a live claim on it (item updates: that item); only if they have emails on and have not switched this kind off; once per address; the count is recorded', async () => {
+  const { go, a, b } = await order(); const x = await joiner(), y = await joiner(), off = await joiner(), none = await joiner(false);
+  for (const [j, it] of [[x, a], [y, b], [off, a], [none, a]]) await claimAndSecure(app, admin, j.h, it);
+  await app.api('PUT', '/api/my/notifications', { enabled: true, events: { orderUpdate: false } }, off.cookie);
+  const quiet = await api('POST', '/api/admin/updates', { orderId: go, status: 'on_hand' }); assert.equal(quiet.json.emailed, 0); await app.notifier.idle(); assert.equal(mails(x.email).length, 0, 'not ticked, not emailed');
+  const r = await api('POST', '/api/admin/updates', { orderId: go, itemId: a, status: 'to_me', note: 'Posted today', email: true }); await app.notifier.idle();
+  assert.equal(r.json.emailed, 1, 'x only: y claimed another item, off switched it off, none has emails off'); assert.equal(mails(x.email).length, 1); assert.match(mails(x.email)[0].text, /On its way to me[\s\S]*Posted today/); assert.deepEqual([mails(y.email).length, mails(off.email).length, mails(none.email).length], [0, 0, 0]);
+  const r2 = await api('POST', '/api/admin/updates', { orderId: go, status: 'delayed', email: true }); await app.notifier.idle(); assert.equal(r2.json.emailed, 2, 'order-wide: x and y'); assert.equal((await api('GET', '/api/admin/updates')).json.updates.find((u) => u.id === r2.json.id).emailed, 2);
+});
+
+test('SCREENS: the GOM tab posts and deletes; the public page lists and filters; the order page and My orders show it', async () => {
+  const one = await order(), two = await order(); const j = await joiner(false); await claimAndSecure(app, admin, j.h, one.a);
+  const g = await gomPage(app, admin); await sleep(100); await g.settle(); await g.click(g.byText('#tabs button', 'Updates')); await sleep(300); await g.settle();
+  const f = g.q('form[data-form="post"]'); g.choose(f.elements.orderId, String(one.go)); await sleep(50); g.choose(f.elements.itemId, String(one.a)); g.choose(f.elements.status, 'shipped_supplier'); f.elements.note.value = 'Supplier shipped it today'; await g.submit(f); await sleep(500); await g.settle();
+  assert.match(g.text(g.q('body')), /Supplier shipped it today/); const posted = (await api('GET', '/api/admin/updates')).json.updates.find((u) => u.note === 'Supplier shipped it today'); assert.deepEqual([posted.orderId, posted.itemId, posted.status], [one.go, one.a, 'shipped_supplier']);
+  await api('POST', '/api/admin/updates', { orderId: two.go, status: 'delayed', note: 'Other order note' });
+  const pub = await openPage(app, '/updates.html'); await sleep(400); await pub.settle(); assert.match(pub.text(pub.q('#view')), /Supplier shipped it today[\s\S]*|Other order note/); assert.ok(pub.q('[data-update]')); assert.ok(pub.qa('#updFilter [data-o]').length >= 3, 'filter chips');
+  await pub.click(pub.qa('#updFilter [data-o]').find((b) => b.dataset.o === String(two.go))); assert.doesNotMatch(pub.text(pub.q('#view')), /Supplier shipped it today/); assert.match(pub.text(pub.q('#view')), /Other order note/); pub.close();
+  const shop = await openPage(app, `/#/order/${one.go}`); await sleep(500); await shop.settle(); assert.match(shop.text(shop.q('[data-order-updates]')), /Supplier shipped it today/); shop.close();
+  const my = await openPage(app, '/my.html#/updates', { cookies: [j.cookie] }); await sleep(500); await my.settle(); assert.match(my.text(my.q('#myUpdates')), /Supplier shipped it today/); assert.doesNotMatch(my.text(my.q('#myUpdates')), /Other order note/); my.close();
+  await g.click(g.q(`[data-up="${posted.id}"] [data-act="delete"]`)); await (await import('./ui.helpers.js')).press(g, 'Delete it'); await sleep(400); assert.equal((await api('GET', '/api/admin/updates')).json.updates.some((u) => u.id === posted.id), false);
+  assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
+});
+
+test('AUTOMATIC UPDATES: ordered → "Waiting on the supplier"; arrived at proxy/warehouse → "Arrived at the proxy/warehouse"; gone once on hand; mixed items say how many are where; public/my/admin views respect privacy', async () => {
+  const one = await order(), priv = await order({ isPrivate: true }); const x = await joiner(false), y = await joiner(false);
+  const [c1] = await claimAndSecure(app, admin, x.h, one.a), [c2] = await claimAndSecure(app, admin, y.h, one.a), [c3] = await claimAndSecure(app, admin, x.h, one.b);
+  const move = (ids, pipeline) => api('POST', '/api/admin/claims/pipeline', { claimIds: ids, pipeline });
+  const auto = async (o = one, path = `/api/updates?order=${o.go}`, c = null) => (await api('GET', path, undefined, c)).json.updates.filter((u) => u.auto);
+  assert.deepEqual(await auto(), [], 'nothing until something is ordered');
+  await move([c1, c2], 'ordered via proxy / warehouse');
+  let u = await auto(); assert.deepEqual(u.map((r) => [r.itemId, r.label, r.note]), [[one.a, 'Waiting on the supplier', '2 waiting on the supplier']]);
+  await move([c1], 'arrived at proxy / warehouse'); u = await auto(); assert.deepEqual([u[0].label, u[0].note], ['Waiting on the supplier', '1 waiting on the supplier · 1 arrived at the proxy/warehouse']);
+  await move([c2], 'arrived at proxy / warehouse'); await move([c3], 'ordered via proxy / warehouse'); u = await auto(); assert.deepEqual(u.map((r) => [r.itemId, r.label]).sort(), [[one.a, 'Arrived at the proxy/warehouse'], [one.b, 'Waiting on the supplier']].sort());
+  assert.deepEqual((await auto(one, '/api/my/updates', x.cookie)).map((r) => r.itemId).sort(), [one.a, one.b].sort(), 'x has claims on both'); assert.deepEqual((await auto(one, '/api/my/updates', y.cookie)).map((r) => r.itemId), [one.a], 'y only on item A');
+  assert.equal((await api('GET', '/api/admin/updates')).json.auto.length >= 2, true);
+  await move([c1, c2], 'ready to pack / on hand'); u = await auto(); assert.deepEqual(u.map((r) => r.itemId), [one.b], 'item A dropped off once on hand');
+  await move([c3], 'ready to pack / on hand'); assert.deepEqual(await auto(), [], 'and so did B');
+  const [c4] = await claimAndSecure(app, admin, x.h, one.a); await app.q("UPDATE claims SET pipeline = 'enroute to GOM' WHERE id = ?", [c4]); assert.deepEqual((await auto()).map((r) => r.label), ['On its way to me']); await move([c4], 'arrived at GOM'); assert.deepEqual(await auto(), []);
+  const pc = await api('POST', '/api/admin/claims/add', { handle: x.h, status: 'confirmed', pipeline: 'ordered via proxy / warehouse', lines: [{ itemId: priv.a }] }); assert.equal(pc.status, 201, pc.text);
+  assert.deepEqual((await auto(priv)).length, 0, 'a private order never shows on the public page'); assert.equal((await auto(priv, '/api/my/updates', x.cookie)).some((r) => r.orderId === priv.go), true, 'but does in My orders for a person in it');
+});

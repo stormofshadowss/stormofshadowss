@@ -97,20 +97,25 @@
   const ICONS = {
     home: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>',
     bag: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 7h12l1 13H5L6 7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>',
+    bell: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
     user: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>',
   };
   const basketCount = () => { const l = SITE.store.sget('sos_basket', []); return Array.isArray(l) ? l.reduce((n, x) => n + (Number(x.qty) || 0), 0) : 0; };
   SITE.refreshBottomBar = () => { const c = document.querySelector('#bottomBar .cnt'); if (!c) return; const n = basketCount(); c.textContent = n; c.hidden = !n; };
+  const updWhen = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  SITE.updateCard = (u) => { const esc = SITE.esc; return `<div class="card" data-update="${u.id}" style="margin:10px 0"><strong>${esc(u.itemTitle || u.orderTitle)}</strong> <span class="pill ${u.status === 'problem' || u.status === 'delayed' ? 'warn' : u.status === 'on_hand' ? 'ok' : ''}">${esc(u.label)}</span>
+    <div class="sub">${u.itemTitle ? `${esc(u.orderTitle)} · ` : ''}${updWhen(u.at)}</div>${u.note ? `<div style="white-space:pre-wrap; margin-top:4px">${esc(u.note)}</div>` : ''}</div>`; };
   SITE.mountBottomBar = (active) => {
     let bar = document.getElementById('bottomBar');
     if (!bar) { bar = document.createElement('nav'); bar.id = 'bottomBar'; bar.className = 'bottombar'; bar.setAttribute('aria-label', 'Main'); document.body.appendChild(bar); document.body.classList.add('has-bottombar'); }
     bar.innerHTML = `<a href="/#/" data-nav="shop" class="${active === 'shop' ? 'on' : ''}">${ICONS.home}<span>Home</span></a>
       <a href="/#/basket" data-nav="basket">${ICONS.bag}<span>Basket</span><span class="cnt" hidden></span></a>
+      <a href="/updates.html" data-nav="updates" class="${active === 'updates' ? 'on' : ''}">${ICONS.bell}<span>Updates</span></a>
       <a href="/my.html" data-nav="my" class="${active === 'my' ? 'on' : ''}">${ICONS.user}<span>My orders</span></a>`;
     SITE.refreshBottomBar();
   };
 
   SITE.header = (active) => { SITE.mountBottomBar(active); return `<header class="top site-top"><span class="brand">StormOf<span>Shadowss</span></span>
-    <nav class="site-nav"><a href="/" class="${active === 'shop' ? 'on' : ''}">Group orders</a><a href="/my.html" class="${active === 'my' ? 'on' : ''}">My orders</a>
+    <nav class="site-nav"><a href="/" class="${active === 'shop' ? 'on' : ''}">Group orders</a><a href="/updates.html" class="${active === 'updates' ? 'on' : ''}">Updates</a><a href="/my.html" class="${active === 'my' ? 'on' : ''}">My orders</a>
     <span id="basketPill"></span></nav></header>`; };
 })();

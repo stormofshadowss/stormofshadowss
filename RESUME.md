@@ -330,3 +330,5 @@ Long steps (the full test run, the deliberate-break runs) used to be cut off bet
 - E125: POST /api/admin/sets/:id/give + 'Give to someone else' (public/gom/sets.js)
 - E126: parcels.package_weight_g (migration 064); PUT /api/admin/parcels/:id/weight; weight box in public/gom/packing.js; column in finance postage table
 - E127: proxy_payment_items.on_hand (migration 065); PUT .../items/:itemId/on-hand; tick in public/gom/proxy.js; lib/proxy-history.js honours it
+- E128: order_updates (migration 066); routes/updates.js; lib/order-updates.js; notify 'orderUpdate' kind (12 kinds now); public/gom/updates.js, updates.html, site/updates.js, site/my-updates.js; nav + bottom bar 'Updates'
+- E129: autoUpdates() in lib/order-updates.js (live from claim pipelines); wording proxy/warehouse

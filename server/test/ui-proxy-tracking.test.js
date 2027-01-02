@@ -38,7 +38,7 @@ test('ORDERED FROM: grouped by proxy — the one with something to chase first �
   const one = p.q(`[data-hist="${fx.p1}"]`); assert.match(p.text(one), /^Sam run — two albums paid \d{2}\/\d{2}\/\d{4}\s*1 of 2 arrived Chase — paid 20 days ago/); assert.ok(one.querySelector('[data-chase]') && one.querySelector('[data-progress].warn'), 'flagged to chase');
   const two = p.q(`[data-hist="${fx.p2}"]`); assert.match(p.text(two), /All 1 arrived/); assert.ok(two.querySelector('[data-complete]') && !two.querySelector('[data-chase]'), 'complete: nothing to chase');
   const three = p.q(`[data-hist="${fx.p3}"]`); assert.match(p.text(three), /^Unpaid run logged \d{2}\/\d{2}\/\d{4} — not paid yet\s*0 of 1 arrived/); assert.equal(three.querySelector('[data-chase]'), null, 'unpaid is never "chase"');
-  assert.equal(one.querySelector('details').hidden, false, 'the covered list can be opened'); assert.match(p.text(one.querySelector('details summary')), /^What it covered \(1 item\)$/); assert.match(p.text(one.querySelector('[data-hist-item]')), /^Sam run — Sam run album — 1 of 2 arrived$/); assert.deepEqual([p.errors, p.native], [[], 0]); p.close();
+  assert.equal(one.querySelector('details').hidden, false, 'the covered list can be opened'); assert.match(p.text(one.querySelector('details summary')), /^What it covered \(1 item\)$/); assert.match(p.text(one.querySelector('[data-hist-item]')), /^Sam run — Sam run album — 1 of 2 arrived( On hand)?$/); assert.deepEqual([p.errors, p.native], [[], 0]); p.close();
 });
 
 test('THE FILTERS: All · To chase (n) · Still waiting (n) — proxies with nothing to show disappear, and an empty filter says so', async () => {

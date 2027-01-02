@@ -1,0 +1,79 @@
+import { z } from 'zod';
+import { wrap } from '../lib/http.js';
+import { requireLogin, requireAdmin, audit } from '../auth.js';
+import { bad, notFound } from '../errors.js';
+import { UPDATE_STATUSES, STATUS_KEYS, SHAPE, shape, autoUpdates, byNewest } from '../lib/order-updates.js';
+
+// "Updates": the GOM posts how a group order (or one item in it) is getting on; joiners read them on the Updates page, the order page and My orders, and she can email the people with a claim on it.
+export function updateRoutes(app, { pool }) {
+  const admin = requireAdmin;
+  const FROM = 'FROM order_updates u JOIN group_orders go ON go.id = u.order_id LEFT JOIN items i ON i.id = u.item_id';
+  const body = z.object({ orderId: z.number().int().positive(), itemId: z.number().int().positive().nullable().optional(), status: z.enum(STATUS_KEYS), note: z.string().trim().max(1000).optional(), email: z.boolean().optional() });
+
+  async function checkItem(orderId, itemId) {
+    if (!itemId) return;
+    const [[i]] = await pool.query('SELECT id FROM items WHERE id = ? AND order_id = ?', [itemId, orderId]);
+    if (!i) throw bad('That item is not in that group order', 'item_not_in_order');
+  }
+
+  // ── the GOM ──
+  app.get('/api/admin/updates', admin, wrap(async (req, res) => {
+    const [rows] = await pool.query(`SELECT ${SHAPE} ${FROM} ORDER BY u.id DESC LIMIT 300`);
+    res.json({ updates: rows.map(shape), auto: await autoUpdates(pool), statuses: UPDATE_STATUSES });
+  }));
+  app.get('/api/admin/updates/options', admin, wrap(async (req, res) => {
+    const [orders] = await pool.query('SELECT id, title FROM group_orders WHERE cancelled_at IS NULL ORDER BY id DESC LIMIT 200');
+    const [items] = orders.length ? await pool.query('SELECT id, order_id AS orderId, title FROM items WHERE order_id IN (?) AND cancelled_at IS NULL ORDER BY id', [orders.map((o) => o.id)]) : [[]];
+    res.json({ orders: orders.map((o) => ({ ...o, items: items.filter((i) => i.orderId === o.id).map((i) => ({ id: i.id, title: i.title })) })) });
+  }));
+  app.post('/api/admin/updates', admin, wrap(async (req, res) => {
+    const b = body.parse(req.body);
+    const [[o]] = await pool.query('SELECT id FROM group_orders WHERE id = ? AND cancelled_at IS NULL', [b.orderId]); if (!o) throw notFound('No such group order');
+    await checkItem(b.orderId, b.itemId);
+    if (b.status === 'info' && !b.note) throw bad('Write a note for a general update', 'note_required');
+    const [r] = await pool.query('INSERT INTO order_updates (order_id, item_id, status, note) VALUES (?, ?, ?, ?)', [b.orderId, b.itemId || null, b.status, b.note || null]);
+    await audit(pool, req.account.id, 'update.create', 'order_update', r.insertId, { order: b.orderId, item: b.itemId || null, status: b.status, email: !!b.email });
+    let emailed = 0;
+    if (b.email) { emailed = (await app.locals.notifier?.orderUpdate(r.insertId)) || 0; await pool.query('UPDATE order_updates SET emailed = ? WHERE id = ?', [emailed, r.insertId]); }
+    res.status(201).json({ id: r.insertId, emailed });
+  }));
+  app.patch('/api/admin/updates/:id', admin, wrap(async (req, res) => {
+    const b = z.object({ status: z.enum(STATUS_KEYS).optional(), note: z.string().trim().max(1000).optional(), itemId: z.number().int().positive().nullable().optional() }).parse(req.body);
+    const id = Number(req.params.id);
+    const [[u]] = await pool.query('SELECT id, order_id AS orderId FROM order_updates WHERE id = ?', [id]); if (!u) throw notFound('No such update');
+    if (b.itemId !== undefined) await checkItem(u.orderId, b.itemId);
+    const sets = [], vals = [];
+    if (b.status !== undefined) { sets.push('status = ?'); vals.push(b.status); }
+    if (b.note !== undefined) { sets.push('note = ?'); vals.push(b.note || null); }
+    if (b.itemId !== undefined) { sets.push('item_id = ?'); vals.push(b.itemId); }
+    if (!sets.length) throw bad('Nothing to change');
+    await pool.query(`UPDATE order_updates SET ${sets.join(', ')}, updated_at = NOW(3) WHERE id = ?`, [...vals, id]);
+    await audit(pool, req.account.id, 'update.edit', 'order_update', id);
+    res.json({ ok: true });
+  }));
+  app.delete('/api/admin/updates/:id', admin, wrap(async (req, res) => {
+    const [r] = await pool.query('DELETE FROM order_updates WHERE id = ?', [Number(req.params.id)]);
+    if (!r.affectedRows) throw notFound('No such update');
+    await audit(pool, req.account.id, 'update.delete', 'order_update', Number(req.params.id));
+    res.json({ ok: true });
+  }));
+
+  // ── everyone: updates on orders anyone can see (not private, not hidden, not cancelled) ──
+  app.get('/api/updates', wrap(async (req, res) => {
+    const order = Number(req.query.order) || null;
+    const [rows] = await pool.query(`SELECT ${SHAPE} ${FROM} JOIN artist_groups ag ON ag.id = go.group_id
+                                      WHERE go.is_private = 0 AND ag.is_hidden = 0 AND go.cancelled_at IS NULL ${order ? 'AND u.order_id = ?' : ''} ORDER BY u.id DESC LIMIT ${order ? 20 : 150}`, order ? [order] : []);
+    const manual = rows.map((r) => { const s = shape(r); delete s.emailed; return s; });
+    res.json({ updates: byNewest([...manual, ...(await autoUpdates(pool, { order, publicOnly: true }))]).slice(0, order ? 20 : 150) });
+  }));
+
+  // ── a signed-in joiner: updates on what they've claimed (private orders included) ──
+  app.get('/api/my/updates', requireLogin, wrap(async (req, res) => {
+    const [rows] = await pool.query(`SELECT ${SHAPE} ${FROM}
+      WHERE go.cancelled_at IS NULL AND EXISTS (SELECT 1 FROM claims c JOIN joiners j ON j.id = c.joiner_id
+                 WHERE j.account_id = ? AND j.account_deleted_at IS NULL AND c.order_id = u.order_id AND c.status IN ('requested', 'confirmed') AND (u.item_id IS NULL OR c.item_id = u.item_id))
+      ORDER BY u.id DESC LIMIT 150`, [req.account.id]);
+    const manual = rows.map((r) => { const s = shape(r); delete s.emailed; return s; });
+    res.json({ updates: byNewest([...manual, ...(await autoUpdates(pool, { accountId: req.account.id }))]) });
+  }));
+}

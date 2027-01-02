@@ -43,7 +43,7 @@ test('the landing page: what you owe (five tiles), and a card for each thing you
   const p = await mine('lan_h');
   assert.deepEqual(tiles(p), { Initials: '£6.00', EMS: '£2.00', Customs: '£0.00', Doms: '£0.00', Packaging: '£0.00', 'Total to pay': '£8.00' });
   const cards = Object.fromEntries(p.qa('a.gocard').map((c) => [p.text(c.querySelector('strong')), p.text(c.querySelector('.sub'))]));
-  assert.deepEqual(cards, { 'Make a payment': '£8.00 owed', 'Request shipping': 'nothing ready yet', 'Ongoing orders': '2 items', 'Completed orders': '0 received', 'Email notifications': 'off', 'Delivery details': 'not added yet', 'My settings': 'handles, email & preferences' });
+  assert.deepEqual(cards, { 'Make a payment': '£8.00 owed', 'Request shipping': 'nothing ready yet', 'Ongoing orders': '2 items', 'Completed orders': '0 received', 'Sourcing requests': 'ask the GOM to find something for you', 'Updates': 'news on the orders you\'ve claimed in', 'Email notifications': 'off', 'Delivery details': 'not added yet', 'My settings': 'handles, email & preferences' });
   assert.deepEqual([p.errors], [[]]);
   p.close();
 });

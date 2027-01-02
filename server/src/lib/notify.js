@@ -5,6 +5,7 @@ import { round2 } from './money.js';
 import { withTx } from '../db.js';
 import { READY } from './combine.js';
 import { PAUSE_KEEPS_PLACE_DAYS } from './parcels.js';
+import { statusLabel } from './order-updates.js';
 
 const pounds = (n) => `£${Number(n).toFixed(2)}`;
 const ukDate = (d) => { const s = d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10); return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`; };
@@ -245,5 +246,23 @@ export function createNotifier({ pool, mailer, cfg }) {
     await deliver(to.email, r.status === 'found' ? `I found what you asked me to source (@${to.handle})` : `About your sourcing request (@${to.handle})`, `Hi @${to.handle},\n\n${body}`);
   });
 
-  return { sourcingDecided, claimsSecured, claimPriceChanged, paymentDecided, itemsReady, sendPauseReminders, orderCancelled, parcelShipped, companionInvited, cancelDecided, sendOverdueReminders, idle: async () => { while (inflight.size) await Promise.allSettled([...inflight]); } };
+  // The GOM posted an update and ticked "email them": everyone with a live claim on that order (or item), once each (per email address), if they've emails on and haven't switched this kind off. Returns how many were emailed.
+  async function orderUpdate(updateId) {
+    try {
+      const [[u]] = await pool.query('SELECT u.order_id AS orderId, u.item_id AS itemId, u.status, u.note, go.title AS orderTitle, i.title AS itemTitle FROM order_updates u JOIN group_orders go ON go.id = u.order_id LEFT JOIN items i ON i.id = u.item_id WHERE u.id = ?', [updateId]);
+      if (!u) return 0;
+      const [people] = await pool.query(`SELECT DISTINCT c.joiner_id AS joinerId FROM claims c WHERE c.order_id = ? AND c.status IN ('requested', 'confirmed') ${u.itemId ? 'AND c.item_id = ?' : ''} ORDER BY c.joiner_id`, u.itemId ? [u.orderId, u.itemId] : [u.orderId]);
+      const sent = new Set(); let n = 0;
+      for (const { joinerId } of people) {
+        const to = await recipient(joinerId, 'orderUpdate'); if (!to || sent.has(to.email)) continue;
+        sent.add(to.email);
+        const what = u.itemTitle ? `${u.itemTitle} (${u.orderTitle})` : u.orderTitle;
+        if (await deliver(to.email, `Update: ${u.itemTitle || u.orderTitle}`,
+          `Hi @${to.handle},\n\nAn update on ${what}:\n\n${statusLabel(u.status)}${u.note ? `\n\n${u.note}` : ''}\n\nAll updates: ${cfg.publicUrl}/updates.html`)) n++;
+      }
+      return n;
+    } catch (e) { console.error('order update email failed:', e.message); return 0; }
+  }
+
+  return { orderUpdate, sourcingDecided, claimsSecured, claimPriceChanged, paymentDecided, itemsReady, sendPauseReminders, orderCancelled, parcelShipped, companionInvited, cancelDecided, sendOverdueReminders, idle: async () => { while (inflight.size) await Promise.allSettled([...inflight]); } };
 }

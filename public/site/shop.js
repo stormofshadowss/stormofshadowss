@@ -324,11 +324,13 @@
       ${o.cover ? `<img class="banner" src="${esc(o.cover.url)}" alt="${esc(o.title)}">` : ''}
       <h1 style="margin:4px 0">${esc(o.title)}</h1>
       <p class="muted">${esc(o.group)}${o.closeDate ? ` · closes ${fmtDate(o.closeDate)}` : ''}${o.paymentDeadline ? ` · payment due ${fmtDate(o.paymentDeadline)}` : ''}</p>
+      <div data-order-updates></div>
       ${o.status !== 'open' ? '<div class="msg">This group order has closed, so it can\'t be claimed any more.</div>' : ''}
       ${o.status === 'open' ? stepsHtml(1) : ''}
       ${o.items.length ? `<div class="itemgrid">${itemsHtml(o)}</div>` : '<div class="card"><p class="muted">No items have been added yet.</p></div>'}
       ${count() ? `<p><a class="pillbtn" href="#/basket">Review basket (${count()}) · ${totalText()}</a></p>` : ''}
       ${o.acceptsLinks && o.status === 'open' && SITE.linkBox ? SITE.linkBox(o) : ''}`;
+    api('GET', `/api/updates?order=${o.id}`).then((r) => { const box = view.querySelector('[data-order-updates]'), list = (r.json?.updates || []).slice(0, 3); if (box && list.length) box.innerHTML = `<div style="margin:8px 0"><strong>Latest updates</strong>${list.map(SITE.updateCard).join('')}<a class="sub" href="/updates.html">All updates →</a></div>`; });
     if (o.acceptsLinks && o.status === 'open' && SITE.linkBoxLoad) SITE.linkBoxLoad(o.id);
   }
 
