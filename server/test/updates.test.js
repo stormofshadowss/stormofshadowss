@@ -129,3 +129,62 @@ test('SCREEN: the automatic card (one per order) opens a form for a note / statu
   await g.click(card().querySelector('[data-act="reset-auto"]')); await sleep(400); await g.settle(); assert.match(g.text(card()), /Waiting on the supplier/); assert.equal((await api('GET', `/api/updates?order=${o.go}`, undefined, null)).json.updates.find((r) => r.auto).note, null);
   assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
 });
+
+test('THE GOM\'S PICKER LEAVES OUT COMPLETED, ARCHIVED AND CANCELLED ORDERS; the public feed drops archived ones; new orders with no claims are listed', async () => {
+  const live = await order(), done = await order(), arch = await order(), x = await joiner(false);
+  const [c] = await claimAndSecure(app, admin, x.h, done.a); await app.q("UPDATE claims SET pipeline = 'completed' WHERE id = ?", [c]);
+  const ids = async () => (await api('GET', '/api/admin/updates/options')).json.orders.map((o) => o.id);
+  const one = await ids(); assert.deepEqual([one.includes(live.go), one.includes(done.go), one.includes(arch.go)], [true, false, true], 'all claims completed → left out; no claims → listed');
+  const up = (await api('POST', '/api/admin/updates', { orderId: arch.go, status: 'delayed' })).json.id; const pub = async () => (await api('GET', '/api/updates', undefined, null)).json.updates.some((u) => u.id === up);
+  assert.equal(await pub(), true); await app.q('UPDATE group_orders SET archived_at = NOW(), status = ? WHERE id = ?', ['closed', arch.go]);
+  assert.equal((await ids()).includes(arch.go), false, 'archived: left out'); assert.equal(await pub(), false, 'and off the public feed');
+  assert.equal((await api('GET', '/api/admin/updates')).json.updates.some((u) => u.id === up), true, 'but still in your list of everything posted');
+});
+
+test('SCREEN: the back end is a searchable accordion — one collapsed section per group order; searching narrows it; "Post an update for this order" fills the form', async () => {
+  const a = await order(), b = await order(); await api('POST', '/api/admin/updates', { orderId: a.go, status: 'delayed', note: 'Unique banana note' });
+  const g = await gomPage(app, admin); await sleep(100); await g.settle(); await g.click(g.byText('#tabs button', 'Updates')); await sleep(300); await g.settle();
+  assert.ok(g.q(`details[data-acc="${a.go}"]`) && g.q(`details[data-acc="${b.go}"]`)); assert.equal(g.q(`details[data-acc="${a.go}"]`).open, false, 'collapsed by default');
+  const s = g.q('#updSearch'); s.value = 'banana'; s.dispatchEvent(new g.window.Event('input', { bubbles: true })); await sleep(100);
+  assert.ok(g.q(`details[data-acc="${a.go}"]`)); assert.equal(g.q(`details[data-acc="${b.go}"]`), null, 'search narrows the list (it looks in notes too)');
+  s.value = 'no such order anywhere'; s.dispatchEvent(new g.window.Event('input', { bubbles: true })); await sleep(100); assert.match(g.text(g.q('#updList')), /No group orders match/);
+  s.value = ''; s.dispatchEvent(new g.window.Event('input', { bubbles: true })); await sleep(100);
+  await g.click(g.q(`details[data-acc="${b.go}"] [data-act="post-for"]`)); await sleep(100); assert.equal(g.q('form[data-form="post"]').elements.orderId.value, String(b.go)); assert.equal(g.q('#postBox').open, true);
+  assert.deepEqual([g.errors, g.native], [[], 0]); g.close();
+});
+
+test('ITEM UPDATES YOU WROTE ARE CARDS ON THE BOARD TOO (in their own status column), and a group order can go by another name on the Updates page — orders given the same name share one card', async () => {
+  const one = await order(), two = await order();
+  const title = async (o) => (await api('GET', '/api/admin/updates/options')).json.orders.find((q) => q.id === o.go).title;
+  const [t1, t2] = [await title(one), await title(two)];
+  await api('POST', '/api/admin/updates', { orderId: one.go, itemId: one.a, status: 'to_proxy', note: 'Slow shipping in batches' }); await api('POST', '/api/admin/updates', { orderId: two.go, status: 'at_proxy', note: 'Albums are in' });
+  const name = (o, n, c) => api('PUT', `/api/admin/updates/name/${o.go}`, { name: n }, c);
+  assert.equal((await name(one, 'Shared name', (await joiner(false)).cookie)).status, 403); assert.equal((await name(one, 'x'.repeat(161))).status, 400); assert.equal((await api('PUT', '/api/admin/updates/name/99999999', { name: 'x' })).status, 404);
+  const feed = async () => (await api('GET', '/api/updates', undefined, null)).json.updates;
+  let f = await feed(); assert.equal(f.find((u) => u.orderId === one.go).orderTitle, t1, 'real title by default');
+  assert.equal((await name(one, 'Shared name')).status, 200); assert.equal((await name(two, ' shared NAME ')).status, 200);
+  f = await feed(); assert.deepEqual([f.find((u) => u.orderId === one.go).orderTitle, f.find((u) => u.orderId === two.go).orderTitle], ['Shared name', 'shared NAME']);
+  const adm = (await api('GET', '/api/admin/updates')).json.updates.find((u) => u.orderId === one.go); assert.deepEqual([adm.realTitle, adm.updateName], [t1, 'Shared name']);
+  const pub = await openPage(app, '/updates.html'); await sleep(400); await pub.settle();
+  const cards = (k) => pub.qa(`.ucol[data-col="${k}"] .ucard`).map((c) => pub.text(c));
+  assert.ok(cards('to_proxy').some((t) => /Card A/.test(t) && /Shared name/.test(t)), 'the item you wrote about is a card in its own column'); assert.equal(cards('at_proxy').filter((t) => /shared name/i.test(t)).length, 1, 'the two orders with one name make ONE order card (the item card is separate)');
+  assert.equal(pub.qa('.ucard:not(.uitem)').filter((c) => /shared name/i.test(pub.text(c))).length, 1);
+  await pub.click(pub.q(`.ucol[data-col="at_proxy"] [data-uopen]`)); assert.match(pub.text(pub.q('#updModal')), /Albums are in[\s\S]*|Slow shipping in batches/); assert.match(pub.text(pub.q('#updModal')), /Slow shipping in batches/, 'the one modal covers both orders'); pub.close();
+  assert.equal((await name(one, '')).status, 200); f = await feed(); assert.equal(f.find((u) => u.orderId === one.go).orderTitle, t1, 'blank goes back to the real title'); void t2;
+});
+
+test('YOUR OWN NAME: an update can be posted under a heading you type (no group order): it is a card on the board, merges with orders that go by that name, is shown to the people who claimed in those orders, and can be emailed to them; validation', async () => {
+  const o = await order(); const x = await joiner(), y = await joiner(); await claimAndSecure(app, admin, x.h, o.a);
+  const nm = `Own ${fresh('n')}`; assert.equal((await api('PUT', `/api/admin/updates/name/${o.go}`, { name: nm })).status, 200);
+  for (const bad of [{ status: 'delayed' }, { orderId: o.go, groupName: nm, status: 'delayed' }, { groupName: nm, itemId: o.a, status: 'delayed' }, { groupName: 'x'.repeat(161), status: 'delayed' }, { groupName: nm, status: 'info' }]) assert.equal((await api('POST', '/api/admin/updates', bad)).status, 400, JSON.stringify(bad).slice(0, 50));
+  const r = await api('POST', '/api/admin/updates', { groupName: nm, status: 'shipped_supplier', note: 'All Suiatsu albums shipped', email: true }); assert.equal(r.status, 201, r.text); await app.notifier.idle();
+  assert.equal(r.json.emailed, 1, 'x (claimed in an order with that name) only'); assert.equal(mails(x.email).length, 1); assert.equal(mails(y.email).length, 0); assert.match(mails(x.email)[0].text, /All Suiatsu albums shipped/);
+  const pub = (await api('GET', '/api/updates', undefined, null)).json.updates.find((u) => u.id === r.json.id); assert.deepEqual([pub.orderId, pub.orderTitle, pub.label], [null, nm, 'Shipped out by the supplier']);
+  assert.equal((await api('GET', '/api/my/updates', undefined, x.cookie)).json.updates.some((u) => u.id === r.json.id), true); assert.equal((await api('GET', '/api/my/updates', undefined, y.cookie)).json.updates.some((u) => u.id === r.json.id), false, 'only people in a matching order');
+  const adm = (await api('GET', '/api/admin/updates')).json.updates.find((u) => u.id === r.json.id); assert.deepEqual([adm.groupName, adm.realTitle], [nm, nm]);
+  assert.equal((await api('PATCH', `/api/admin/updates/${r.json.id}`, { note: 'Edited' })).status, 200); assert.equal((await api('PATCH', `/api/admin/updates/${r.json.id}`, { itemId: o.a })).status, 400);
+  const page = await openPage(app, '/updates.html'); await sleep(400); await page.settle(); const card = page.q('.ucol[data-col="shipped_supplier"] .ucard'); assert.ok([...page.qa('.ucol[data-col="shipped_supplier"] .ucard')].some((c) => page.text(c).includes(nm))); page.close();
+  const g = await gomPage(app, admin); await sleep(100); await g.settle(); await g.click(g.byText('#tabs button', 'Updates')); await sleep(300); await g.settle();
+  const f = g.q('form[data-form="post"]'); g.choose(f.elements.orderId, '__name'); await sleep(50); assert.equal(g.q('[data-own-name]').hidden, false); f.elements.groupName.value = nm + ' b'; g.choose(f.elements.status, 'delayed'); f.elements.note.value = 'typed in'; await g.submit(f); await sleep(500); await g.settle();
+  assert.ok((await api('GET', '/api/admin/updates')).json.updates.some((u) => u.groupName === nm + ' b' && u.note === 'typed in')); assert.match(g.text(g.q('details[data-acc="own"]')), /typed in/); assert.deepEqual([g.errors, g.native], [[], 0]); g.close(); void card;
+});

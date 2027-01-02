@@ -105,15 +105,17 @@
   const updWhen = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   // Updates, grouped ONE CARD PER GROUP ORDER (list is newest first): the order's current status on top (newest order-wide update, automatic or hand-written) with its note, then a short line per item the GOM wrote about, then earlier order-wide updates folded away.
   const updPill = (u) => `<span class="pill ${u.status === 'problem' || u.status === 'delayed' ? 'warn' : u.status === 'on_hand' ? 'ok' : ''}">${SITE.esc(u.label)}</span>`;
+  const tok = (u) => String(u.orderId || `n${encodeURIComponent(String(u.orderTitle || '').trim().toLowerCase())}`);
+  const gkey = (u) => String(u.orderTitle || '').trim().toLowerCase();
   SITE.updateGroups = (list, { titles = true } = {}) => {
     const esc = SITE.esc, groups = new Map();
-    for (const u of list) { if (!groups.has(u.orderId)) groups.set(u.orderId, []); groups.get(u.orderId).push(u); }
+    for (const u of list) { const k = gkey(u); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(u); }
     return [...groups.values()].map((entries) => {
       const head = entries.find((e) => !e.itemId), rest = entries.filter((e) => e !== head);
       const items = [], seen = new Set(); for (const e of rest) if (e.itemId && !seen.has(e.itemId)) { seen.add(e.itemId); items.push(e); }
       const earlier = rest.filter((e) => !e.itemId);
       const newest = entries[0];
-      return `<div class="card" data-uorder="${newest.orderId}" style="margin:10px 0">
+      return `<div class="card" data-uorder="${tok(newest)}" style="margin:10px 0">
         <div class="row" style="align-items:baseline; gap:8px; flex-wrap:wrap">${titles ? `<strong class="grow">${esc(newest.orderTitle)}</strong>` : '<span class="grow"></span>'}<span class="sub">Updated ${updWhen(newest.at)}</span></div>
         ${head ? `<div data-update="${head.id}" style="margin-top:6px">${updPill(head)}${head.note ? `<div style="white-space:pre-wrap; margin-top:6px">${esc(head.note)}</div>` : ''}${head.detail ? `<div class="sub" style="margin-top:4px">${esc(head.detail)}</div>` : ''}</div>` : ''}
         ${items.length ? `<div style="margin-top:8px; padding-top:8px; ${head ? 'border-top:1px solid var(--line)' : ''}">${items.map((e) => `<div data-update="${e.id}" style="margin:4px 0"><strong>${esc(e.itemTitle)}</strong> ${updPill(e)}${e.note ? `<div class="sub" style="white-space:pre-wrap">${esc(e.note)}</div>` : ''}</div>`).join('')}</div>` : ''}
@@ -124,18 +126,23 @@
   const BOARD = [['waiting_supplier', 'Waiting on the supplier'], ['shipped_supplier', 'Shipped out by the supplier'], ['to_proxy', 'On its way to the proxy/warehouse'], ['at_proxy', 'Arrived at the proxy/warehouse'], ['to_me', 'On its way to me'], ['on_hand', 'On hand — ready to ship', true], ['trouble', 'Delayed / problem', true], ['info', 'Other news', true]];
   const colOf = (st) => (st === 'delayed' || st === 'problem' ? 'trouble' : st);
   SITE.updateBoard = (list) => {
-    const esc = SITE.esc, byOrder = new Map();
-    for (const u of list) { if (!byOrder.has(u.orderId)) byOrder.set(u.orderId, []); byOrder.get(u.orderId).push(u); }
+    const esc = SITE.esc, groups = new Map();
+    for (const u of list) { const k = gkey(u); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(u); }
     const cols = new Map(BOARD.map(([k]) => [k, []]));
-    for (const entries of byOrder.values()) { const head = entries.find((e) => !e.itemId) || entries[0]; cols.get(colOf(head.status))?.push({ entries, head }); }
+    for (const entries of groups.values()) {
+      const head = entries.find((e) => !e.itemId), seen = new Set();
+      if (head) cols.get(colOf(head.status))?.push({ open: tok(head), title: head.orderTitle, sub: updWhen(entries[0].at) + (entries.some((e) => e.note || e.detail) ? ' · notes' : ''), at: head.at });
+      for (const e of entries) if (e.itemId && !seen.has(e.itemId)) { seen.add(e.itemId); cols.get(colOf(e.status))?.push({ open: tok(e), title: e.itemTitle, sub: `${e.orderTitle} · ${updWhen(e.at)}${e.note ? ' · notes' : ''}`, item: true, at: e.at }); }
+    }
+    for (const c of cols.values()) c.sort((x, y) => (y.at > x.at ? 1 : y.at < x.at ? -1 : 0));
     return `<div class="uboard" role="list">${BOARD.filter(([k, , optional]) => !optional || cols.get(k).length).map(([k, name]) => `<section class="ucol" data-col="${k}" aria-label="${esc(name)}"><h3>${esc(name)} <span class="sub">${cols.get(k).length}</span></h3>
-      ${cols.get(k).map(({ entries, head }) => `<button type="button" class="ucard ${k === 'trouble' ? 'warn' : ''}" data-uopen="${head.orderId}" role="listitem"><strong>${esc(head.orderTitle)}</strong><span class="sub">${updWhen(entries[0].at)}${entries.some((e) => e.note || e.detail) ? ' · notes' : ''}</span></button>`).join('') || '<div class="sub ucol-empty">Nothing here</div>'}</section>`).join('')}</div>`;
+      ${cols.get(k).map((c) => `<button type="button" class="ucard ${k === 'trouble' ? 'warn' : ''} ${c.item ? 'uitem' : ''}" data-uopen="${c.open}" role="listitem"><strong>${esc(c.title)}</strong><span class="sub">${esc(c.sub)}</span></button>`).join('') || '<div class="sub ucol-empty">Nothing here</div>'}</section>`).join('')}</div>`;
   };
   SITE.bindUpdateBoard = (root, list, before) => {
     root.onclick = (e) => {
       if (before && before(e)) return;
       const b = e.target.closest('[data-uopen]'); if (!b) return;
-      const entries = list.filter((u) => String(u.orderId) === b.dataset.uopen); if (!entries.length) return;
+      const first = list.find((u) => tok(u) === b.dataset.uopen); if (!first) return; const entries = list.filter((u) => gkey(u) === gkey(first));
       const back = document.createElement('div'); back.className = 'ui-backdrop'; back.id = 'updModal';
       back.innerHTML = `<div class="ui-modal" role="dialog" aria-modal="true" aria-label="${SITE.esc(entries[0].orderTitle)}" style="max-width:520px; text-align:left"><h2 style="margin:0 0 6px">${SITE.esc(entries[0].orderTitle)}</h2>${SITE.updateGroups(entries, { titles: false })}<div class="ui-actions"><button type="button" data-close>Close</button></div></div>`;
       const close = () => { back.remove(); document.removeEventListener('keydown', esc2); b.focus(); };

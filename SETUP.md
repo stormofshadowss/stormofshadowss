@@ -991,3 +991,13 @@ In the admin Updates tab, each automatic card has **Hide this group order from a
 ### E131 — Updates board
 
 The joiner-side Updates page (and Updates in My orders) is now a **Kanban-style board**: a column per stage (Waiting on the supplier → Shipped out by the supplier → On its way to the proxy/warehouse → Arrived at the proxy/warehouse → On its way to me; plus On hand, Delayed / problem and Other news columns that appear only when something is in them). Each group order is one small card in the column of its newest order-wide update; tap it to open its notes (status note, item-specific notes, earlier updates). The group order page keeps its short "Latest updates" box. No server change.
+
+### E132 — Updates back end: accordion + search
+
+The admin Updates tab now has: a collapsed **Post an update** box, a **search bar** (matches group order names, item names and notes), and one collapsible section per group order (automatic update with its note/status controls, your posted updates, and a "Post an update for this order" button that fills the form). Completed (every claim completed), archived and cancelled orders are left out of the picker and the list; their old posted updates sit in a folded "Completed, archived or cancelled orders" section. Archived orders' updates no longer show on the public page or in My orders. No migration.
+
+### E133 — Updates: item cards, own names
+- Updates you write about a single item now show as their own card on the board, in that status's column.
+- Each group order in Admin → Updates has a "Name on the Updates page" box (e.g. "Suiatsu" instead of "Suiatsu Albums"). Orders given the same name (any capitals) share one card; its pop-up lists all their notes. Blank = real title. Only the Updates page changes.
+- "Post an update" → "✎ A name of my own…" posts under any heading you type, with no group order. Joiners with a claim in an order of that name see it in My orders, and the optional email goes to them.
+- Migration 069 (auto-runs on `docker compose up -d --build`).

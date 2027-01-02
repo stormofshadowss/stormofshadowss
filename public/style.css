@@ -339,3 +339,4 @@ details[data-types] > summary, details#proxyMe > summary { cursor:pointer; }
 .ucard.warn { border-color:var(--warn-line); }
 .ucol-empty { padding:6px 2px; }
 @media (max-width: 600px) { .ucol { flex-basis:78vw; } }
+.ucard.uitem { border-left:3px solid var(--accent); }

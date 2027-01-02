@@ -249,9 +249,9 @@ export function createNotifier({ pool, mailer, cfg }) {
   // The GOM posted an update and ticked "email them": everyone with a live claim on that order (or item), once each (per email address), if they've emails on and haven't switched this kind off. Returns how many were emailed.
   async function orderUpdate(updateId) {
     try {
-      const [[u]] = await pool.query('SELECT u.order_id AS orderId, u.item_id AS itemId, u.status, u.note, go.title AS orderTitle, i.title AS itemTitle FROM order_updates u JOIN group_orders go ON go.id = u.order_id LEFT JOIN items i ON i.id = u.item_id WHERE u.id = ?', [updateId]);
+      const [[u]] = await pool.query('SELECT u.order_id AS orderId, u.item_id AS itemId, u.status, u.note, u.group_name AS groupName, COALESCE(u.group_name, go.title) AS orderTitle, i.title AS itemTitle FROM order_updates u LEFT JOIN group_orders go ON go.id = u.order_id LEFT JOIN items i ON i.id = u.item_id WHERE u.id = ?', [updateId]);
       if (!u) return 0;
-      const [people] = await pool.query(`SELECT DISTINCT c.joiner_id AS joinerId FROM claims c WHERE c.order_id = ? AND c.status IN ('requested', 'confirmed') ${u.itemId ? 'AND c.item_id = ?' : ''} ORDER BY c.joiner_id`, u.itemId ? [u.orderId, u.itemId] : [u.orderId]);
+      const [people] = await pool.query(`SELECT DISTINCT c.joiner_id AS joinerId FROM claims c ${u.orderId ? '' : 'JOIN group_orders g2 ON g2.id = c.order_id'} WHERE ${u.orderId ? 'c.order_id = ?' : "COALESCE(NULLIF(g2.update_name, ''), g2.title) COLLATE utf8mb4_general_ci = ? COLLATE utf8mb4_general_ci AND g2.cancelled_at IS NULL"} AND c.status IN ('requested', 'confirmed') ${u.itemId ? 'AND c.item_id = ?' : ''} ORDER BY c.joiner_id`, [u.orderId || u.groupName, ...(u.itemId ? [u.itemId] : [])]);
       const sent = new Set(); let n = 0;
       for (const { joinerId } of people) {
         const to = await recipient(joinerId, 'orderUpdate'); if (!to || sent.has(to.email)) continue;
