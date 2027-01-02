@@ -22,9 +22,17 @@ export function updateRoutes(app, { pool }) {
     res.json({ updates: rows.map(shape), auto: await autoUpdates(pool), statuses: UPDATE_STATUSES });
   }));
   app.get('/api/admin/updates/options', admin, wrap(async (req, res) => {
-    const [orders] = await pool.query('SELECT id, title FROM group_orders WHERE cancelled_at IS NULL ORDER BY id DESC LIMIT 200');
+    const [orders] = await pool.query('SELECT id, title, hide_auto_updates AS hideAuto FROM group_orders WHERE cancelled_at IS NULL ORDER BY id DESC LIMIT 200');
     const [items] = orders.length ? await pool.query('SELECT id, order_id AS orderId, title FROM items WHERE order_id IN (?) AND cancelled_at IS NULL ORDER BY id', [orders.map((o) => o.id)]) : [[]];
-    res.json({ orders: orders.map((o) => ({ ...o, items: items.filter((i) => i.orderId === o.id).map((i) => ({ id: i.id, title: i.title })) })) });
+    res.json({ orders: orders.map((o) => ({ ...o, hideAuto: !!o.hideAuto, items: items.filter((i) => i.orderId === o.id).map((i) => ({ id: i.id, title: i.title })) })) });
+  }));
+  // Hide (or show again) the AUTOMATIC updates of one group order — for orders that hold several different things, where you'd rather write the updates yourself. Your own posted updates are never affected.
+  app.put('/api/admin/updates/auto-hidden/:orderId', admin, wrap(async (req, res) => {
+    const b = z.object({ hidden: z.boolean() }).parse(req.body);
+    const [r] = await pool.query('UPDATE group_orders SET hide_auto_updates = ? WHERE id = ?', [b.hidden ? 1 : 0, Number(req.params.orderId)]);
+    if (!r.affectedRows) throw notFound('No such group order');
+    await audit(pool, req.account.id, 'update.auto_hidden', 'group_order', Number(req.params.orderId), { hidden: b.hidden });
+    res.json({ ok: true });
   }));
   app.post('/api/admin/updates', admin, wrap(async (req, res) => {
     const b = body.parse(req.body);

@@ -983,3 +983,7 @@ Joiners see them on the public **Updates** page (`/updates.html`, filter by orde
 ### E129 — Automatic updates
 
 Updates now also fill themselves in from the stages of each item's confirmed claims (worked out live, nothing to maintain): **ordered via proxy / warehouse** → "Waiting on the supplier"; **arrived at proxy / warehouse** → "Arrived at the proxy/warehouse"; **shipping requested / enroute to GOM** → "On its way to me". An item drops off the Updates page as soon as none of its claims is in one of those stages (i.e. it's on hand). If an item is part ordered, part arrived, the note says how many are where ("1 waiting on the supplier · 1 arrived at the proxy/warehouse"). They appear on the public page, the group order page, My orders (items you claimed) and, read-only, in the admin Updates tab under "Automatic". They are never emailed. The wording "Arrived at the proxy" / "On its way to the proxy" now reads "…proxy/warehouse". No migration.
+
+### E130 — Hide a group order from automatic updates
+
+In the admin Updates tab, each automatic card has **Hide this group order from automatic updates** — for orders that hold several different things, so you write their updates by hand. The order's automatic entries disappear from the public page, the order page, My orders (private orders included) and the admin list; a "Hidden from automatic updates" box lists hidden orders with **Show again**. Your own posted updates are never affected. Migration 067 adds `group_orders.hide_auto_updates`; API `PUT /api/admin/updates/auto-hidden/:orderId {hidden}`.

@@ -20,8 +20,9 @@ export const shape = (r) => ({ ...r, label: statusLabel(r.status), at: new Date(
 //   ordered → "Waiting on the supplier"; arrived at proxy/warehouse → "Arrived at the proxy/warehouse"; shipping requested / on its way → "On its way to me".
 // An item drops off the moment none of its claims is in one of those stages (i.e. everything is on hand or not yet ordered). If some are ordered and some have arrived, the ordered ones win and the note says how many are where.
 const ON_WAY = ['shipping requested', 'enroute to GOM'];
-export async function autoUpdates(pool, { order = null, publicOnly = false, accountId = null } = {}) {
+export async function autoUpdates(pool, { order = null, publicOnly = false, accountId = null, includeHidden = false } = {}) {
   const where = ["c.status = 'confirmed'", 'i.cancelled_at IS NULL', 'go.cancelled_at IS NULL'], params = [];
+  if (!includeHidden) where.push('go.hide_auto_updates = 0');
   if (publicOnly) where.push('go.is_private = 0', 'ag.is_hidden = 0');
   if (order) { where.push('c.order_id = ?'); params.push(order); }
   const mineJoin = accountId ? "AND EXISTS (SELECT 1 FROM claims m JOIN joiners mj ON mj.id = m.joiner_id WHERE mj.account_id = ? AND mj.account_deleted_at IS NULL AND m.item_id = c.item_id AND m.status IN ('requested', 'confirmed'))" : '';

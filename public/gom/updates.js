@@ -31,12 +31,17 @@
     draw();
   }
   const draw = () => { root.innerHTML = `<h1 style="margin:18px 0 6px">Updates</h1><p class="sub" style="margin-top:0">Tell joiners how an order is getting on. They show on the public <a href="/updates.html" target="_blank" rel="noopener">Updates page</a>, on the group order, and in My orders for people with a claim on it.</p>${postCard()}
-    <h2 style="margin:18px 0 0">Automatic <span class="sub">— from your item stages, nothing to do</span></h2>${autos.length ? `<p class="sub" style="margin:0">Joiners see these on the Updates page until the items are on hand.</p>${autos.map((u) => `<div class="card" data-auto="${u.itemId}" style="margin:10px 0"><strong>${esc(u.itemTitle)}</strong> <span class="pill">${esc(u.label)}</span><div class="sub">${esc(u.orderTitle)} · ${when(u.at)}</div>${u.note ? `<div>${esc(u.note)}</div>` : ''}</div>`).join('')}` : '<p class="muted">Nothing at the moment — no confirmed items are ordered or waiting to be collected.</p>'}
+    <h2 style="margin:18px 0 0">Automatic <span class="sub">— from your item stages, nothing to do</span></h2>${autos.length ? `<p class="sub" style="margin:0">Joiners see these on the Updates page until the items are on hand.</p>${autos.map((u) => `<div class="card" data-auto="${u.itemId}" style="margin:10px 0"><strong>${esc(u.itemTitle)}</strong> <span class="pill">${esc(u.label)}</span><div class="sub">${esc(u.orderTitle)} · ${when(u.at)}</div>${u.note ? `<div>${esc(u.note)}</div>` : ''}<div class="btn-row" style="margin:6px 0 0"><button class="sm secondary" data-act="hide-auto" data-order="${u.orderId}" title="Stop showing automatic updates for this whole group order — you write its updates yourself">Hide this group order from automatic updates</button></div></div>`).join('')}` : '<p class="muted">Nothing at the moment — no confirmed items are ordered or waiting to be collected.</p>'}
+    ${orders.some((o) => o.hideAuto) ? `<div class="card" data-auto-hidden style="margin:10px 0"><strong>Hidden from automatic updates</strong><div class="sub">You write these by hand; your own posted updates still show.</div>${orders.filter((o) => o.hideAuto).map((o) => `<div class="row" style="margin-top:6px"><span class="grow">${esc(o.title)}</span><button class="sm secondary" data-act="show-auto" data-order="${o.id}">Show again</button></div>`).join('')}</div>` : ''}
     <h2 style="margin:18px 0 0">Posted</h2>${ups.length ? ups.map(row).join('') : '<p class="muted">Nothing posted yet.</p>'}`; };
 
   async function onChange(e) { if (e.target.name === 'orderId' && e.target.form?.dataset.form === 'post') { orderSel = e.target.value; const sel = e.target.form.elements.itemId; sel.innerHTML = itemOptions(); } }
   async function onClick(e) {
     const b = e.target.closest('[data-act]'); if (!b) return; const act = b.dataset.act;
+    if (act === 'hide-auto' || act === 'show-auto') {
+      const r = await api('PUT', `/api/admin/updates/auto-hidden/${b.dataset.order}`, { hidden: act === 'hide-auto' }); if (!r.ok) return GOM.toast(errText(r), true);
+      await render(root); return GOM.toast(act === 'hide-auto' ? 'Hidden — write that order\'s updates yourself.' : 'Showing its automatic updates again.');
+    }
     if (act === 'edit') { editing = Number(b.dataset.id); return draw(); }
     if (act === 'cancel-edit') { editing = null; return draw(); }
     if (act === 'delete') {

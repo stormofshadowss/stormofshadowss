@@ -90,3 +90,17 @@ test('AUTOMATIC UPDATES: ordered → "Waiting on the supplier"; arrived at proxy
   const pc = await api('POST', '/api/admin/claims/add', { handle: x.h, status: 'confirmed', pipeline: 'ordered via proxy / warehouse', lines: [{ itemId: priv.a }] }); assert.equal(pc.status, 201, pc.text);
   assert.deepEqual((await auto(priv)).length, 0, 'a private order never shows on the public page'); assert.equal((await auto(priv, '/api/my/updates', x.cookie)).some((r) => r.orderId === priv.go), true, 'but does in My orders for a person in it');
 });
+
+test('HIDING A GROUP ORDER FROM AUTOMATIC UPDATES: its automatic entries vanish everywhere (public, My orders, admin list); your own posted updates stay; showing it again brings them back; private orders can be hidden too; GOM only', async () => {
+  const o = await order(), p = await order({ isPrivate: true }); const x = await joiner(false);
+  const [c1] = await claimAndSecure(app, admin, x.h, o.a); await api('POST', '/api/admin/claims/pipeline', { claimIds: [c1], pipeline: 'ordered via proxy / warehouse' });
+  const pc = await api('POST', '/api/admin/claims/add', { handle: x.h, status: 'confirmed', pipeline: 'ordered via proxy / warehouse', lines: [{ itemId: p.a }] }); assert.equal(pc.status, 201);
+  const manual = (await api('POST', '/api/admin/updates', { orderId: o.go, status: 'info', note: 'Written by hand' })).json.id;
+  const seen = async () => ({ pub: (await api('GET', `/api/updates?order=${o.go}`, undefined, null)).json.updates, mine: (await api('GET', '/api/my/updates', undefined, x.cookie)).json.updates, adm: (await api('GET', '/api/admin/updates')).json.auto });
+  let s = await seen(); assert.equal(s.pub.filter((u) => u.auto).length, 1); assert.equal(s.mine.filter((u) => u.auto && u.orderId === p.go).length, 1, 'private: in My orders');
+  assert.equal((await api('PUT', `/api/admin/updates/auto-hidden/${o.go}`, { hidden: true }, x.cookie)).status, 403); assert.equal((await api('PUT', `/api/admin/updates/auto-hidden/${o.go}`, { hidden: 'yes' })).status, 400); assert.equal((await api('PUT', '/api/admin/updates/auto-hidden/99999999', { hidden: true })).status, 404);
+  assert.equal((await api('PUT', `/api/admin/updates/auto-hidden/${o.go}`, { hidden: true })).status, 200); assert.equal((await api('PUT', `/api/admin/updates/auto-hidden/${p.go}`, { hidden: true })).status, 200);
+  s = await seen(); assert.deepEqual([s.pub.filter((u) => u.auto).length, s.mine.filter((u) => u.auto && (u.orderId === o.go || u.orderId === p.go)).length, s.adm.filter((u) => u.orderId === o.go || u.orderId === p.go).length], [0, 0, 0]);
+  assert.equal(s.pub.some((u) => u.id === manual), true, 'hand-written updates still show'); assert.equal((await api('GET', '/api/admin/updates/options')).json.orders.find((q) => q.id === o.go).hideAuto, true);
+  assert.equal((await api('PUT', `/api/admin/updates/auto-hidden/${o.go}`, { hidden: false })).status, 200); s = await seen(); assert.equal(s.pub.filter((u) => u.auto).length, 1, 'back again');
+});

@@ -332,3 +332,4 @@ Long steps (the full test run, the deliberate-break runs) used to be cut off bet
 - E127: proxy_payment_items.on_hand (migration 065); PUT .../items/:itemId/on-hand; tick in public/gom/proxy.js; lib/proxy-history.js honours it
 - E128: order_updates (migration 066); routes/updates.js; lib/order-updates.js; notify 'orderUpdate' kind (12 kinds now); public/gom/updates.js, updates.html, site/updates.js, site/my-updates.js; nav + bottom bar 'Updates'
 - E129: autoUpdates() in lib/order-updates.js (live from claim pipelines); wording proxy/warehouse
+- E130: group_orders.hide_auto_updates (migration 067); PUT /api/admin/updates/auto-hidden/:orderId
