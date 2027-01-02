@@ -46,18 +46,18 @@
   const orderBody = (o) => {
     const a = autos.find((x) => x.orderId === o.id), mine = ups.filter((u) => u.orderId === o.id);
     return `<form data-form="name" data-order="${o.id}" class="btn-row" style="margin:0 0 8px; align-items:flex-end"><div class="grow"><label class="sub">Name on the Updates page <span class="sub">(blank = "${esc(o.title)}"; orders given the same name share one card)</span></label><input name="name" maxlength="160" value="${esc(o.updateName || '')}" placeholder="${esc(o.title)}"></div><button type="submit" class="sm secondary">Save name</button><span class="msg" data-msg hidden></span></form>
+      ${o.offPublic && !o.showPublic ? `<div class="card" style="margin:0 0 8px; padding:8px 12px"><strong>Not on the public Updates page.</strong> <span class="sub">This order is private or in a hidden group, so its updates only reach people who claimed in it (My orders).</span> <button class="sm secondary" data-act="show-public" data-order="${o.id}">Show on the public page</button></div>` : o.offPublic ? `<div class="card" style="margin:0 0 8px; padding:8px 12px"><span class="sub">Shown on the public Updates page even though it is private / hidden.</span> <button class="sm secondary" data-act="hide-public" data-order="${o.id}">Keep it off the public page</button></div>` : ''}
       <div class="sub" style="margin:0 0 6px">${o.hideAuto ? 'Automatic updates are hidden for this order — you write its updates yourself.' : 'The automatic update comes from your item stages.'}</div>
       ${o.hideAuto ? `<div class="btn-row" style="margin:0 0 6px"><button class="sm secondary" data-act="show-auto" data-order="${o.id}">Show automatic updates again</button></div>` : a ? autoCard(a) : '<p class="sub" style="margin:0 0 6px">Nothing ordered or in transit yet, so no automatic update. <button class="sm secondary" data-act="hide-auto" data-order="' + o.id + '" title="Stop showing automatic updates for this whole group order">Hide from automatic updates</button></p>'}
       ${mine.length ? mine.map(row).join('') : '<p class="muted" style="margin:6px 0">Nothing posted by hand yet.</p>'}
       <div class="btn-row" style="margin:8px 0 0"><button class="sm" data-act="post-for" data-order="${o.id}">Post an update for this order</button></div>`;
   };
   const accordion = () => {
-    const list = orders.filter(matches), own = ups.filter((u) => !u.orderId && matches({ title: u.groupName, items: [] })), closedUps = ups.filter((u) => u.orderId && !orders.some((o) => o.id === u.orderId) && matches({ title: u.realTitle || u.orderTitle, items: [] }));
+    const list = orders.filter(matches), own = ups.filter((u) => !u.orderId && matches({ title: u.groupName, items: [] }));
     return `${list.length ? list.map((o) => { const a = autos.find((x) => x.orderId === o.id), n = ups.filter((u) => u.orderId === o.id).length, isOpen = openOrders.has(o.id) || (search.trim() && list.length <= 3);
       return `<details class="card" data-acc="${o.id}" style="margin:8px 0; padding:10px 14px" ${isOpen ? 'open' : ''}><summary style="cursor:pointer"><strong>${esc(o.title)}</strong>${o.updateName ? ` <span class="sub">→ shown as “${esc(o.updateName)}”</span>` : ''}
         ${a ? `<span class="pill">${esc(a.label)}</span>` : ''}${o.hideAuto ? '<span class="pill dim">auto hidden</span>' : ''}${n ? `<span class="sub"> · ${n} posted</span>` : ''}</summary><div style="margin-top:8px">${orderBody(o)}</div></details>`; }).join('') : '<p class="muted">No group orders match that.</p>'}
-      ${own.length ? `<details class="card" style="margin:8px 0; padding:10px 14px" data-acc="own" ${search.trim() || openOwn ? 'open' : ''}><summary style="cursor:pointer"><strong>Updates under my own names</strong> <span class="sub">· ${own.length} posted</span></summary><div style="margin-top:8px">${own.map(row).join('')}</div></details>` : ''}
-      ${closedUps.length ? `<details class="card" style="margin:8px 0; padding:10px 14px" data-acc="older"><summary style="cursor:pointer"><strong>Completed, archived or cancelled orders</strong> <span class="sub">· ${closedUps.length} posted</span></summary><div style="margin-top:8px">${closedUps.map(row).join('')}</div></details>` : ''}`;
+      ${own.length ? `<details class="card" style="margin:8px 0; padding:10px 14px" data-acc="own" ${search.trim() || openOwn ? 'open' : ''}><summary style="cursor:pointer"><strong>Updates under my own names</strong> <span class="sub">· ${own.length} posted</span></summary><div style="margin-top:8px">${own.map(row).join('')}</div></details>` : ''}`;
   };
   const drawList = () => { const el = $('#updList', root); if (el) el.innerHTML = accordion(); };
   const draw = () => { root.innerHTML = `<h1 style="margin:18px 0 6px">Updates</h1><p class="sub" style="margin-top:0">Tell joiners how an order is getting on. They show on the public <a href="/updates.html" target="_blank" rel="noopener">Updates page</a>, on the group order, and in My orders for people with a claim on it. Completed and archived orders aren't listed.</p>
@@ -73,6 +73,10 @@
   }
   async function onClick(e) {
     const b = e.target.closest('[data-act]'); if (!b) return; const act = b.dataset.act;
+    if (act === 'show-public' || act === 'hide-public') {
+      const r = await api('PUT', `/api/admin/updates/public/${b.dataset.order}`, { show: act === 'show-public' }); if (!r.ok) return GOM.toast(errText(r), true);
+      await render(root); return GOM.toast(act === 'show-public' ? 'Now on the public Updates page.' : 'Kept off the public page.');
+    }
     if (act === 'hide-auto' || act === 'show-auto') {
       const r = await api('PUT', `/api/admin/updates/auto-hidden/${b.dataset.order}`, { hidden: act === 'hide-auto' }); if (!r.ok) return GOM.toast(errText(r), true);
       await render(root); return GOM.toast(act === 'hide-auto' ? 'Hidden — write that order\'s updates yourself.' : 'Showing its automatic updates again.');

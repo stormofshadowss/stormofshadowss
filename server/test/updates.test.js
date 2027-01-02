@@ -188,3 +188,24 @@ test('YOUR OWN NAME: an update can be posted under a heading you type (no group 
   const f = g.q('form[data-form="post"]'); g.choose(f.elements.orderId, '__name'); await sleep(50); assert.equal(g.q('[data-own-name]').hidden, false); f.elements.groupName.value = nm + ' b'; g.choose(f.elements.status, 'delayed'); f.elements.note.value = 'typed in'; await g.submit(f); await sleep(500); await g.settle();
   assert.ok((await api('GET', '/api/admin/updates')).json.updates.some((u) => u.groupName === nm + ' b' && u.note === 'typed in')); assert.match(g.text(g.q('details[data-acc="own"]')), /typed in/); assert.deepEqual([g.errors, g.native], [[], 0]); g.close(); void card;
 });
+
+test('PRIVATE / HIDDEN-GROUP orders: their updates stay off the public page unless the GOM switches "show on the public page" on; the admin list says why', async () => {
+  const o = await order(); await app.q('UPDATE group_orders SET is_private = 1 WHERE id = ?', [o.go]);
+  await api('POST', '/api/admin/updates', { orderId: o.go, itemId: o.a, status: 'to_proxy', note: 'private one' });
+  const seen = async () => (await api('GET', '/api/updates', undefined, null)).json.updates.some((u) => u.orderId === o.go);
+  const opt = async () => (await api('GET', '/api/admin/updates/options')).json.orders.find((q) => q.id === o.go);
+  assert.equal(await seen(), false); assert.equal((await opt()).offPublic, 1);
+  assert.equal((await api('PUT', `/api/admin/updates/public/${o.go}`, { show: true }, (await joiner(false)).cookie)).status, 403); assert.equal((await api('PUT', '/api/admin/updates/public/99999999', { show: true })).status, 404);
+  assert.equal((await api('PUT', `/api/admin/updates/public/${o.go}`, { show: true })).status, 200); assert.equal(await seen(), true); assert.equal((await opt()).showPublic, 1);
+  await api('PUT', `/api/admin/updates/public/${o.go}`, { show: false }); assert.equal(await seen(), false);
+});
+
+test('ADMIN LIST: only live group orders — a closed order (status or closing date) with nothing left in progress, completed, archived and cancelled ones are all gone; a closed order still being shipped stays', async () => {
+  const done = await order(), empty = await order(), shipping = await order(), dated = await order();
+  const ids = async () => (await api('GET', '/api/admin/updates/options')).json.orders.map((q) => q.id);
+  assert.ok((await ids()).includes(empty.go));
+  const x = await joiner(); await claimAndSecure(app, admin, x.h, shipping.a);
+  await app.q("UPDATE group_orders SET status = 'closed' WHERE id IN (?, ?)", [empty.go, shipping.go]);
+  await app.q('UPDATE group_orders SET close_date = ? WHERE id = ?', ['2020-01-01', dated.go]);
+  const got = await ids(); assert.equal(got.includes(empty.go), false, 'closed and empty'); assert.equal(got.includes(dated.go), false, 'closing date passed, nothing in progress'); assert.equal(got.includes(shipping.go), true, 'closed but still being shipped'); assert.equal(got.includes(done.go), true); void done;
+});

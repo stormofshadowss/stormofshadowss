@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { wrap } from '../lib/http.js';
 import { requireLogin, requireAdmin, audit } from '../auth.js';
 import { bad, notFound } from '../errors.js';
+import { isClosedNow } from '../lib/archive.js';
 import { UPDATE_STATUSES, STATUS_KEYS, SHAPE, shape, autoUpdates, byNewest } from '../lib/order-updates.js';
 
 // "Updates": the GOM posts how a group order (or one item in it) is getting on; joiners read them on the Updates page, the order page and My orders, and she can email the people with a claim on it.
@@ -22,9 +23,13 @@ export function updateRoutes(app, { pool }) {
     res.json({ updates: rows.map(shape), auto: await autoUpdates(pool), statuses: UPDATE_STATUSES });
   }));
   app.get('/api/admin/updates/options', admin, wrap(async (req, res) => {
-    const [orders] = await pool.query(`SELECT go.id, go.title, go.update_name AS updateName, go.hide_auto_updates AS hideAuto FROM group_orders go WHERE go.cancelled_at IS NULL AND go.archived_at IS NULL
+    const [orderRows] = await pool.query(`SELECT go.id, go.title, go.update_name AS updateName, go.status, go.close_date, go.cancelled_at, go.hide_auto_updates AS hideAuto, go.show_updates_public AS showPublic, (go.is_private = 1 OR EXISTS (SELECT 1 FROM artist_groups ag WHERE ag.id = go.group_id AND ag.is_hidden = 1)) AS offPublic FROM group_orders go WHERE go.cancelled_at IS NULL AND go.archived_at IS NULL
         AND NOT (EXISTS (SELECT 1 FROM claims c WHERE c.order_id = go.id AND c.status <> 'cancelled') AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.order_id = go.id AND c.status <> 'cancelled' AND NOT (c.status = 'confirmed' AND c.pipeline = 'completed')))
       ORDER BY go.id DESC LIMIT 300`);
+    // Only orders still in play: drop anything closed (status / closing date) that has no claim left in progress — completed, finished or empty.
+    const [live] = orderRows.length ? await pool.query(`SELECT DISTINCT order_id FROM claims WHERE order_id IN (?) AND status <> 'cancelled' AND NOT (status = 'confirmed' AND pipeline = 'completed')`, [orderRows.map((o) => o.id)]) : [[]];
+    const inProgress = new Set(live.map((r) => r.order_id));
+    const orders = orderRows.filter((o) => !isClosedNow(o) || inProgress.has(o.id)).map(({ status, close_date, cancelled_at, ...o }) => o);
     const [items] = orders.length ? await pool.query('SELECT id, order_id AS orderId, title FROM items WHERE order_id IN (?) AND cancelled_at IS NULL ORDER BY id', [orders.map((o) => o.id)]) : [[]];
     res.json({ orders: orders.map((o) => ({ ...o, hideAuto: !!o.hideAuto, items: items.filter((i) => i.orderId === o.id).map((i) => ({ id: i.id, title: i.title })) })) });
   }));
@@ -42,6 +47,13 @@ export function updateRoutes(app, { pool }) {
     const [r] = await pool.query('UPDATE group_orders SET update_name = ? WHERE id = ?', [b.name || null, Number(req.params.orderId)]);
     if (!r.affectedRows) throw notFound('No such group order');
     await audit(pool, req.account.id, 'update.name', 'group_order', Number(req.params.orderId), { name: b.name || null });
+    res.json({ ok: true });
+  }));
+  app.put('/api/admin/updates/public/:orderId', admin, wrap(async (req, res) => {
+    const b = z.object({ show: z.boolean() }).parse(req.body);
+    const [r] = await pool.query('UPDATE group_orders SET show_updates_public = ? WHERE id = ?', [b.show ? 1 : 0, Number(req.params.orderId)]);
+    if (!r.affectedRows) throw notFound('No such group order');
+    await audit(pool, req.account.id, 'update.public', 'group_order', Number(req.params.orderId), { show: b.show });
     res.json({ ok: true });
   }));
   // Hide (or show again) the AUTOMATIC updates of one group order — for orders that hold several different things, where you'd rather write the updates yourself. Your own posted updates are never affected.
@@ -91,7 +103,7 @@ export function updateRoutes(app, { pool }) {
   app.get('/api/updates', wrap(async (req, res) => {
     const order = Number(req.query.order) || null;
     const [rows] = await pool.query(`SELECT ${SHAPE} ${FROM} LEFT JOIN artist_groups ag ON ag.id = go.group_id
-                                      WHERE (u.order_id IS NULL OR (go.is_private = 0 AND ag.is_hidden = 0 AND go.cancelled_at IS NULL AND go.archived_at IS NULL)) ${order ? 'AND u.order_id = ?' : ''} ORDER BY u.id DESC LIMIT ${order ? 20 : 150}`, order ? [order] : []);
+                                      WHERE (u.order_id IS NULL OR ((go.show_updates_public = 1 OR (go.is_private = 0 AND ag.is_hidden = 0)) AND go.cancelled_at IS NULL AND go.archived_at IS NULL)) ${order ? 'AND u.order_id = ?' : ''} ORDER BY u.id DESC LIMIT ${order ? 20 : 150}`, order ? [order] : []);
     const manual = rows.map((r) => { const s = shape(r); delete s.emailed; return s; });
     res.json({ updates: byNewest([...manual, ...(await autoUpdates(pool, { order, publicOnly: true }))]).slice(0, order ? 20 : 150) });
   }));

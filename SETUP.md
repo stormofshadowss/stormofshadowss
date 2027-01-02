@@ -1001,3 +1001,9 @@ The admin Updates tab now has: a collapsed **Post an update** box, a **search ba
 - Each group order in Admin → Updates has a "Name on the Updates page" box (e.g. "Suiatsu" instead of "Suiatsu Albums"). Orders given the same name (any capitals) share one card; its pop-up lists all their notes. Blank = real title. Only the Updates page changes.
 - "Post an update" → "✎ A name of my own…" posts under any heading you type, with no group order. Joiners with a claim in an order of that name see it in My orders, and the optional email goes to them.
 - Migration 069 (auto-runs on `docker compose up -d --build`).
+
+### E134 — Updates for private / hidden-group orders
+- Private orders and orders in a hidden artist group stay off the public Updates page (only people who claimed see them in My orders). Admin → Updates now says so on that order and has a "Show on the public page" button (migration 070, `group_orders.show_updates_public`).
+
+### E135 — Updates back end: only live orders
+- Admin → Updates (list and "Post an update" dropdown) now leaves out cancelled, archived and completed orders AND any closed order (closed, or closing date passed) with nothing still in progress. The "Completed, archived or cancelled" folded section is gone. A closed order that is still being shipped stays.

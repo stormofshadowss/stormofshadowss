@@ -24,7 +24,7 @@ const ON_WAY = ['shipping requested', 'enroute to GOM'];
 export async function autoUpdates(pool, { order = null, publicOnly = false, accountId = null, includeHidden = false } = {}) {
   const where = ["c.status = 'confirmed'", 'i.cancelled_at IS NULL', 'go.cancelled_at IS NULL'], params = [];
   if (!includeHidden) where.push('go.hide_auto_updates = 0');
-  if (publicOnly) where.push('go.is_private = 0', 'ag.is_hidden = 0');
+  if (publicOnly) where.push('(go.show_updates_public = 1 OR (go.is_private = 0 AND ag.is_hidden = 0))');
   if (order) { where.push('c.order_id = ?'); params.push(order); }
   const mine = accountId ? "AND EXISTS (SELECT 1 FROM claims m JOIN joiners mj ON mj.id = m.joiner_id WHERE mj.account_id = ? AND mj.account_deleted_at IS NULL AND m.order_id = c.order_id AND m.status IN ('requested', 'confirmed'))" : '';
   if (accountId) params.push(accountId);
@@ -42,7 +42,7 @@ export async function autoUpdates(pool, { order = null, publicOnly = false, acco
   }
   // orders the GOM has moved on herself that have nothing in those stages any more: shown until she clears it
   const [forced] = await pool.query(`SELECT go.id AS orderId, COALESCE(NULLIF(go.update_name, ''), go.title) AS orderTitle, go.title AS realTitle, go.auto_status AS autoStatus, go.auto_note AS autoNote, go.created_at AS at FROM group_orders go JOIN artist_groups ag ON ag.id = go.group_id
-     WHERE go.auto_status IS NOT NULL AND go.cancelled_at IS NULL ${includeHidden ? '' : 'AND go.hide_auto_updates = 0'} ${publicOnly ? 'AND go.is_private = 0 AND ag.is_hidden = 0' : ''} ${order ? 'AND go.id = ?' : ''}
+     WHERE go.auto_status IS NOT NULL AND go.cancelled_at IS NULL ${includeHidden ? '' : 'AND go.hide_auto_updates = 0'} ${publicOnly ? 'AND (go.show_updates_public = 1 OR (go.is_private = 0 AND ag.is_hidden = 0))' : ''} ${order ? 'AND go.id = ?' : ''}
        ${accountId ? "AND EXISTS (SELECT 1 FROM claims m JOIN joiners mj ON mj.id = m.joiner_id WHERE mj.account_id = ? AND mj.account_deleted_at IS NULL AND m.order_id = go.id AND m.status IN ('requested', 'confirmed'))" : ''}`, [...(order ? [order] : []), ...(accountId ? [accountId] : [])]);
   for (const f of forced) if (!byOrder.has(f.orderId)) byOrder.set(f.orderId, { ...f, waiting: 0, arrived: 0, onway: 0 });
   return [...byOrder.values()].map((o) => {

@@ -337,3 +337,5 @@ Long steps (the full test run, the deliberate-break runs) used to be cut off bet
 - E131: Updates board (SITE.updateBoard in site/core.js, CSS in style.css)
 - E132: updates tab accordion + search; options exclude completed/archived
 - E133: item-level updates are board cards; group_orders.update_name (migration 069) = name on Updates page (same name merges cards); updates can be posted under a typed name (order_updates.group_name, order_id nullable)
+- E134: group_orders.show_updates_public (migration 070); PUT /api/admin/updates/public/:orderId
+- E135: updates options drop closed orders with nothing in progress; old-orders section removed
