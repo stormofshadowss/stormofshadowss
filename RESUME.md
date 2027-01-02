@@ -333,3 +333,5 @@ Long steps (the full test run, the deliberate-break runs) used to be cut off bet
 - E128: order_updates (migration 066); routes/updates.js; lib/order-updates.js; notify 'orderUpdate' kind (12 kinds now); public/gom/updates.js, updates.html, site/updates.js, site/my-updates.js; nav + bottom bar 'Updates'
 - E129: autoUpdates() in lib/order-updates.js (live from claim pipelines); wording proxy/warehouse
 - E130: group_orders.hide_auto_updates (migration 067); PUT /api/admin/updates/auto-hidden/:orderId
+- E129 revised: autoUpdates one per group order + note/status override (migration 068, PUT /api/admin/updates/auto/:orderId)
+- E131: Updates board (SITE.updateBoard in site/core.js, CSS in style.css)

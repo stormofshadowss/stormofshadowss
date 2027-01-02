@@ -103,8 +103,47 @@
   const basketCount = () => { const l = SITE.store.sget('sos_basket', []); return Array.isArray(l) ? l.reduce((n, x) => n + (Number(x.qty) || 0), 0) : 0; };
   SITE.refreshBottomBar = () => { const c = document.querySelector('#bottomBar .cnt'); if (!c) return; const n = basketCount(); c.textContent = n; c.hidden = !n; };
   const updWhen = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  SITE.updateCard = (u) => { const esc = SITE.esc; return `<div class="card" data-update="${u.id}" style="margin:10px 0"><strong>${esc(u.itemTitle || u.orderTitle)}</strong> <span class="pill ${u.status === 'problem' || u.status === 'delayed' ? 'warn' : u.status === 'on_hand' ? 'ok' : ''}">${esc(u.label)}</span>
-    <div class="sub">${u.itemTitle ? `${esc(u.orderTitle)} · ` : ''}${updWhen(u.at)}</div>${u.note ? `<div style="white-space:pre-wrap; margin-top:4px">${esc(u.note)}</div>` : ''}</div>`; };
+  // Updates, grouped ONE CARD PER GROUP ORDER (list is newest first): the order's current status on top (newest order-wide update, automatic or hand-written) with its note, then a short line per item the GOM wrote about, then earlier order-wide updates folded away.
+  const updPill = (u) => `<span class="pill ${u.status === 'problem' || u.status === 'delayed' ? 'warn' : u.status === 'on_hand' ? 'ok' : ''}">${SITE.esc(u.label)}</span>`;
+  SITE.updateGroups = (list, { titles = true } = {}) => {
+    const esc = SITE.esc, groups = new Map();
+    for (const u of list) { if (!groups.has(u.orderId)) groups.set(u.orderId, []); groups.get(u.orderId).push(u); }
+    return [...groups.values()].map((entries) => {
+      const head = entries.find((e) => !e.itemId), rest = entries.filter((e) => e !== head);
+      const items = [], seen = new Set(); for (const e of rest) if (e.itemId && !seen.has(e.itemId)) { seen.add(e.itemId); items.push(e); }
+      const earlier = rest.filter((e) => !e.itemId);
+      const newest = entries[0];
+      return `<div class="card" data-uorder="${newest.orderId}" style="margin:10px 0">
+        <div class="row" style="align-items:baseline; gap:8px; flex-wrap:wrap">${titles ? `<strong class="grow">${esc(newest.orderTitle)}</strong>` : '<span class="grow"></span>'}<span class="sub">Updated ${updWhen(newest.at)}</span></div>
+        ${head ? `<div data-update="${head.id}" style="margin-top:6px">${updPill(head)}${head.note ? `<div style="white-space:pre-wrap; margin-top:6px">${esc(head.note)}</div>` : ''}${head.detail ? `<div class="sub" style="margin-top:4px">${esc(head.detail)}</div>` : ''}</div>` : ''}
+        ${items.length ? `<div style="margin-top:8px; padding-top:8px; ${head ? 'border-top:1px solid var(--line)' : ''}">${items.map((e) => `<div data-update="${e.id}" style="margin:4px 0"><strong>${esc(e.itemTitle)}</strong> ${updPill(e)}${e.note ? `<div class="sub" style="white-space:pre-wrap">${esc(e.note)}</div>` : ''}</div>`).join('')}</div>` : ''}
+        ${earlier.length ? `<details style="margin-top:8px"><summary class="sub">Earlier updates (${earlier.length})</summary>${earlier.map((e) => `<div data-update="${e.id}" class="sub" style="margin:6px 0">${updWhen(e.at)} — ${esc(e.label)}${e.note ? `: ${esc(e.note)}` : ''}</div>`).join('')}</details>` : ''}</div>`;
+    }).join('');
+  };
+  // THE UPDATES BOARD: a Kanban-style board, a column per stage, one small card per group order (in the column of its newest order-wide update). Click a card for its notes.
+  const BOARD = [['waiting_supplier', 'Waiting on the supplier'], ['shipped_supplier', 'Shipped out by the supplier'], ['to_proxy', 'On its way to the proxy/warehouse'], ['at_proxy', 'Arrived at the proxy/warehouse'], ['to_me', 'On its way to me'], ['on_hand', 'On hand — ready to ship', true], ['trouble', 'Delayed / problem', true], ['info', 'Other news', true]];
+  const colOf = (st) => (st === 'delayed' || st === 'problem' ? 'trouble' : st);
+  SITE.updateBoard = (list) => {
+    const esc = SITE.esc, byOrder = new Map();
+    for (const u of list) { if (!byOrder.has(u.orderId)) byOrder.set(u.orderId, []); byOrder.get(u.orderId).push(u); }
+    const cols = new Map(BOARD.map(([k]) => [k, []]));
+    for (const entries of byOrder.values()) { const head = entries.find((e) => !e.itemId) || entries[0]; cols.get(colOf(head.status))?.push({ entries, head }); }
+    return `<div class="uboard" role="list">${BOARD.filter(([k, , optional]) => !optional || cols.get(k).length).map(([k, name]) => `<section class="ucol" data-col="${k}" aria-label="${esc(name)}"><h3>${esc(name)} <span class="sub">${cols.get(k).length}</span></h3>
+      ${cols.get(k).map(({ entries, head }) => `<button type="button" class="ucard ${k === 'trouble' ? 'warn' : ''}" data-uopen="${head.orderId}" role="listitem"><strong>${esc(head.orderTitle)}</strong><span class="sub">${updWhen(entries[0].at)}${entries.some((e) => e.note || e.detail) ? ' · notes' : ''}</span></button>`).join('') || '<div class="sub ucol-empty">Nothing here</div>'}</section>`).join('')}</div>`;
+  };
+  SITE.bindUpdateBoard = (root, list, before) => {
+    root.onclick = (e) => {
+      if (before && before(e)) return;
+      const b = e.target.closest('[data-uopen]'); if (!b) return;
+      const entries = list.filter((u) => String(u.orderId) === b.dataset.uopen); if (!entries.length) return;
+      const back = document.createElement('div'); back.className = 'ui-backdrop'; back.id = 'updModal';
+      back.innerHTML = `<div class="ui-modal" role="dialog" aria-modal="true" aria-label="${SITE.esc(entries[0].orderTitle)}" style="max-width:520px; text-align:left"><h2 style="margin:0 0 6px">${SITE.esc(entries[0].orderTitle)}</h2>${SITE.updateGroups(entries, { titles: false })}<div class="ui-actions"><button type="button" data-close>Close</button></div></div>`;
+      const close = () => { back.remove(); document.removeEventListener('keydown', esc2); b.focus(); };
+      const esc2 = (ev) => { if (ev.key === 'Escape') close(); };
+      back.addEventListener('click', (ev) => { if (ev.target === back || ev.target.closest('[data-close]')) close(); });
+      document.addEventListener('keydown', esc2); document.body.appendChild(back); back.querySelector('[data-close]').focus();
+    };
+  };
   SITE.mountBottomBar = (active) => {
     let bar = document.getElementById('bottomBar');
     if (!bar) { bar = document.createElement('nav'); bar.id = 'bottomBar'; bar.className = 'bottombar'; bar.setAttribute('aria-label', 'Main'); document.body.appendChild(bar); document.body.classList.add('has-bottombar'); }

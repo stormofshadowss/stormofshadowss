@@ -329,3 +329,13 @@ summary.btn-like::-webkit-details-marker { display:none; }
 details.box-fold { margin-bottom:10px; }
 details.box-fold > summary { cursor:pointer; padding:6px 0; }
 details[data-types] > summary, details#proxyMe > summary { cursor:pointer; }
+
+/* Updates board */
+.uboard { display:flex; gap:12px; overflow-x:auto; padding:4px 2px 12px; scroll-snap-type:x proximity; align-items:flex-start; }
+.ucol { flex:0 0 230px; background:var(--surface-2); border:1px solid var(--line); border-radius:14px; padding:10px; scroll-snap-align:start; }
+.ucol h3 { margin:0 0 8px; font-size:.85rem; line-height:1.25; }
+.ucard { display:flex; flex-direction:column; gap:2px; width:100%; text-align:left; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:9px 11px; margin:0 0 8px; font:inherit; cursor:pointer; }
+.ucard:hover, .ucard:focus-visible { border-color:var(--accent); outline:none; }
+.ucard.warn { border-color:var(--warn-line); }
+.ucol-empty { padding:6px 2px; }
+@media (max-width: 600px) { .ucol { flex-basis:78vw; } }

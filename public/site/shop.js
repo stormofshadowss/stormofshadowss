@@ -330,7 +330,7 @@
       ${o.items.length ? `<div class="itemgrid">${itemsHtml(o)}</div>` : '<div class="card"><p class="muted">No items have been added yet.</p></div>'}
       ${count() ? `<p><a class="pillbtn" href="#/basket">Review basket (${count()}) · ${totalText()}</a></p>` : ''}
       ${o.acceptsLinks && o.status === 'open' && SITE.linkBox ? SITE.linkBox(o) : ''}`;
-    api('GET', `/api/updates?order=${o.id}`).then((r) => { const box = view.querySelector('[data-order-updates]'), list = (r.json?.updates || []).slice(0, 3); if (box && list.length) box.innerHTML = `<div style="margin:8px 0"><strong>Latest updates</strong>${list.map(SITE.updateCard).join('')}<a class="sub" href="/updates.html">All updates →</a></div>`; });
+    api('GET', `/api/updates?order=${o.id}`).then((r) => { const box = view.querySelector('[data-order-updates]'), list = (r.json?.updates || []).slice(0, 3); if (box && list.length) box.innerHTML = `<div style="margin:8px 0"><strong>Latest updates</strong>${SITE.updateGroups(list, { titles: false })}<a class="sub" href="/updates.html">All updates →</a></div>`; });
     if (o.acceptsLinks && o.status === 'open' && SITE.linkBoxLoad) SITE.linkBoxLoad(o.id);
   }
 

@@ -26,6 +26,14 @@ export function updateRoutes(app, { pool }) {
     const [items] = orders.length ? await pool.query('SELECT id, order_id AS orderId, title FROM items WHERE order_id IN (?) AND cancelled_at IS NULL ORDER BY id', [orders.map((o) => o.id)]) : [[]];
     res.json({ orders: orders.map((o) => ({ ...o, hideAuto: !!o.hideAuto, items: items.filter((i) => i.orderId === o.id).map((i) => ({ id: i.id, title: i.title })) })) });
   }));
+  // The automatic update of one group order: add your own note and/or move its status on yourself (status null = follow the item stages again; note '' = none).
+  app.put('/api/admin/updates/auto/:orderId', admin, wrap(async (req, res) => {
+    const b = z.object({ status: z.enum(STATUS_KEYS).nullable(), note: z.string().trim().max(1000) }).parse(req.body);
+    const [r] = await pool.query('UPDATE group_orders SET auto_status = ?, auto_note = ? WHERE id = ?', [b.status, b.note || null, Number(req.params.orderId)]);
+    if (!r.affectedRows) throw notFound('No such group order');
+    await audit(pool, req.account.id, 'update.auto_edit', 'group_order', Number(req.params.orderId), { status: b.status });
+    res.json({ ok: true });
+  }));
   // Hide (or show again) the AUTOMATIC updates of one group order — for orders that hold several different things, where you'd rather write the updates yourself. Your own posted updates are never affected.
   app.put('/api/admin/updates/auto-hidden/:orderId', admin, wrap(async (req, res) => {
     const b = z.object({ hidden: z.boolean() }).parse(req.body);
